@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Render de aproximación con CesiumJS</title>
+<script>window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/";</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Cesium.js"></script>
+<link href="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+  html, body { margin: 0; background: #111; color: #ddd; font: 13px system-ui, sans-serif; }
+  #wrap { display: flex; align-items: flex-start; gap: 12px; padding: 8px; }
+  #stage { position: relative; flex: none; }
+  #cesium { width: 1280px; height: 720px; }
+  #overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
+  #panel { width: 330px; flex: none; display: flex; flex-direction: column; gap: 10px;
+    position: sticky; top: 8px; left: 8px; max-height: calc(100vh - 16px); overflow: auto; z-index: 2;
+    background: #111; }
+  #stage { background: #1a1a1a; outline: 1px dashed #444; }
+  #hint { position: absolute; left: 20px; top: 20px; color: #888; font-size: 15px; pointer-events: none; }
+  fieldset { border: 1px solid #444; border-radius: 6px; padding: 8px; margin: 0; }
+  legend { color: #9cf; }
+  label { display: block; margin: 4px 0; }
+  input[type=text], input[type=password], input[type=number], select { width: 100%; box-sizing: border-box;
+    background: #222; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 4px; }
+  input[type=number] { width: 80px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  button { background: #2b4a6b; color: #fff; border: 0; border-radius: 4px; padding: 6px 10px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; background: #000; padding: 6px;
+    border-radius: 4px; max-height: 220px; overflow: auto; }
+  .muted { color: #888; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="panel">
+    <fieldset>
+      <legend>1. Fuente de datos 3D</legend>
+      <select id="source">
+        <option value="ion-google">Cesium ion: Google Photorealistic 3D Tiles</option>
+        <option value="ion-terrain">Cesium ion: World Terrain + imagen Bing</option>
+        <option value="google">Google Map Tiles API (clave propia)</option>
+      </select>
+      <label>Token / clave <input id="key" type="password" placeholder="token de Cesium ion o API key de Google"></label>
+      <div class="row">
+        <label>Calidad (SSE) <input id="sse" type="number" value="4" min="1" max="16" step="1"></label>
+        <label>Hora UTC <input id="time" type="text" value="2026-06-15T10:00:00Z"></label>
+      </div>
+      <button id="btnLoad">Cargar</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>2. Marcar esquinas de la pista</legend>
+      <div class="row"><input id="goto" type="text" value="40.4719, -3.5626" style="flex:1">
+        <button id="btnGoto" disabled>Ir</button></div>
+      <div class="muted">Activa el modo, acércate a la pista y haz clic en este orden:
+        umbral-izq, umbral-der, fondo-der, fondo-izq (mirando en el sentido del aterrizaje).</div>
+      <div class="row" style="margin-top:6px">
+        <button id="btnPick" disabled>Activar marcado</button>
+        <button id="btnUndo" disabled>Deshacer</button>
+        <button id="btnCopy" disabled>Copiar JSON</button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>3. Previsualizar y renderizar</legend>
+      <div id="status" class="muted" style="min-height:1.2em"></div>
+      <label>Frame <span id="fLabel">-</span>
+        <input id="slider" type="range" min="0" max="0" value="0" style="width:100%" disabled></label>
+      <label><input id="chkOverlay" type="checkbox" checked> Superponer etiquetas de comprobación</label>
+      <div class="muted">Verde: pista según las etiquetas. Cruces rosas: esquinas según Cesium.
+        Deben coincidir entre sí y con la pista real. No salen en los frames renderizados.</div>
+      <div class="row">
+        Desde <input id="from" type="number" value="0" min="0">
+        hasta <input id="to" type="number" value="0" min="0">
+        paso <input id="step" type="number" value="1" min="1">
+      </div>
+      <label><input id="chkSkip" type="checkbox" checked> Saltar frames ya guardados</label>
+      <label>Espera máxima por frame (s) <input id="tmo" type="number" value="60" min="5" step="5"></label>
+      <div class="row">
+        <button id="btnRender" disabled>Renderizar</button>
+        <button id="btnStop" disabled>Parar</button>
+      </div>
+    </fieldset>
+    <div id="log"></div>
+  </div>
+  <div id="stage"><div id="cesium"></div><canvas id="overlay"></canvas>
+    <div id="hint">Pega el token y pulsa «Cargar» en el panel de la izquierda.</div></div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const log = (m) => { const el = $("log"); el.textContent += m + "\n"; el.scrollTop = el.scrollHeight; };
+
+let viewer = null, tileset = null, poses = null, labels = null, tilesPending = 0;
+const tsOpts = (sse) => ({
+  showCreditsOnScreen: true, maximumScreenSpaceError: sse,
+  cacheBytes: 2 * 1024 ** 3, maximumCacheOverflowBytes: 1024 ** 3,  // caché grande: no re-descargar
+  foveatedScreenSpaceError: false,
+});
+function status(t) { $("status").textContent = t; }
+let picking = false, picked = [], pickHandler = null, stopFlag = false;
+
+// ---------- almacenamiento ligero de la clave (solo en este navegador) ----------
+function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function recall(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+$("source").value = recall("src") || "ion-google";
+$("key").value = recall("key_" + $("source").value) || "";
+$("source").addEventListener("change", () => { $("key").value = recall("key_" + $("source").value) || ""; });
+
+// ---------- datos de la ejecución (generados por approach_gen.py plan) ----------
+async function loadRun() {
+  try {
+    const r = await fetch("/run/cesium_poses.json");
+    if (!r.ok) throw new Error("sin poses");
+    poses = await r.json();
+    $("cesium").style.width = poses.width + "px";
+    $("cesium").style.height = poses.height + "px";
+    const n = poses.frames.length;
+    $("slider").max = n - 1; $("to").value = n - 1; $("to").max = n - 1;
+    log(`Poses: ${n} frames, ${poses.width}x${poses.height}, HFOV ${poses.hfov_deg}°`);
+  } catch (e) {
+    log("No hay cesium_poses.json todavía: solo modo de marcado de esquinas.");
+  }
+  try {
+    const r = await fetch("/run/labels_plan.csv");
+    if (r.ok) {
+      const lines = (await r.text()).trim().split(/\r?\n/);
+      const head = lines[0].split(",");
+      labels = lines.slice(1).map(l => { const v = l.split(","); const o = {}; head.forEach((h, i) => o[h] = v[i]); return o; });
+    }
+  } catch (e) {}
+}
+
+// ---------- visor ----------
+async function initViewer() {
+  const src = $("source").value, key = $("key").value.trim();
+  store("src", src); store("key_" + src, key);
+  if (!key) { log("Falta el token / clave."); return; }
+  if (viewer) { viewer.destroy(); viewer = null; tileset = null; }
+
+  const opts = {
+    baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+    navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
+    infoBox: false, selectionIndicator: false,
+    contextOptions: { webgl: { preserveDrawingBuffer: true } },
+  };
+  if (src.startsWith("ion")) Cesium.Ion.defaultAccessToken = key;
+
+  try {
+    if (src === "ion-terrain") {
+      opts.terrain = Cesium.Terrain.fromWorldTerrain();
+      viewer = new Cesium.Viewer("cesium", opts);
+      viewer.scene.globe.depthTestAgainstTerrain = true;
+      viewer.scene.globe.maximumScreenSpaceError = Number($("sse").value);
+      viewer.scene.globe.enableLighting = true;
+    } else {
+      opts.baseLayer = false; opts.globe = false;
+      viewer = new Cesium.Viewer("cesium", opts);
+      const sse = Number($("sse").value);
+      tileset = src === "google"
+        ? await Cesium.Cesium3DTileset.fromUrl(
+            "https://tile.googleapis.com/v1/3dtiles/root.json?key=" + encodeURIComponent(key),
+            tsOpts(sse))
+        : await Cesium.Cesium3DTileset.fromIonAssetId(2275207,
+            tsOpts(sse));
+      viewer.scene.primitives.add(tileset);
+      tileset.loadProgress.addEventListener((pending, processing) => { tilesPending = pending + processing; });
+      // Sin globo no hay atmósfera por defecto: cielo azul en lugar de estrellas
+      viewer.scene.skyAtmosphere.show = true;
+    }
+  } catch (e) {
+    log("Error al cargar la fuente: " + e); return;
+  }
+
+  viewer.clock.shouldAnimate = false;
+  if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;   // sin estrellas
+  if (viewer.scene.sun) viewer.scene.sun.show = false;         // sin disco solar dibujado
+  viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#a9c8e8");
+  try { viewer.clock.currentTime = Cesium.JulianDate.fromIso8601($("time").value); } catch (e) { log("Hora no válida"); }
+  const fr = viewer.camera.frustum;
+  fr.near = 0.5;
+  if (poses) fr.fov = Cesium.Math.toRadians(poses.hfov_deg); // con ancho>alto, fov es el horizontal
+
+  // forzar resolución exacta del buffer = tamaño pedido
+  viewer.resolutionScale = 1.0;
+  viewer.resize();
+  if (poses && (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height)) {
+    viewer.resolutionScale = poses.width / viewer.canvas.width;
+    viewer.resize();
+  }
+  const ov = $("overlay");
+  ov.width = viewer.canvas.width; ov.height = viewer.canvas.height;
+  ov.style.width = viewer.canvas.clientWidth + "px"; ov.style.height = viewer.canvas.clientHeight + "px";
+  viewer.scene.postRender.addEventListener(() => {
+    if (posedAt && Cesium.Cartesian3.distance(posedAt, viewer.camera.positionWC) > 0.05) clearOverlay();
+  });
+  viewer.camera.percentageChanged = 0.001;
+  viewer.camera.changed.addEventListener(() => {
+    if (posedAt && Cesium.Cartesian3.distance(posedAt, viewer.camera.positionWC) > 0.05) clearOverlay();
+  });
+  log(`Visor listo. Buffer ${viewer.canvas.width}x${viewer.canvas.height}`);
+  const hint = $("hint"); if (hint) hint.remove();
+  if (poses && (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height))
+    log("AVISO: el buffer no coincide con el tamaño de las poses; las etiquetas no cuadrarán. Pon el zoom del navegador al 100%.");
+
+  ["btnGoto", "btnPick"].forEach(id => $(id).disabled = false);
+  if (poses) { ["slider", "btnRender"].forEach(id => $(id).disabled = false); showFrame(Number($("slider").value)); }
+  else gotoLatLon();
+}
+
+// ---------- utilidades de cámara ----------
+let posedAt = null;   // posición de la cámara cuando se dibujó el overlay
+function clearOverlay() { const ov = $("overlay"); ov.getContext("2d").clearRect(0, 0, ov.width, ov.height); posedAt = null; }
+
+function setPose(f) {
+  viewer.camera.setView({
+    destination: new Cesium.Cartesian3(...f.pos),
+    orientation: { direction: new Cesium.Cartesian3(...f.dir), up: new Cesium.Cartesian3(...f.up) },
+  });
+}
+
+function waitTiles(timeoutMs = 30000, stableFrames = 6) {
+  return new Promise((resolve) => {
+    const t0 = performance.now(); let stable = 0;
+    const tick = () => {
+      viewer.scene.requestRender();
+      const ok = (tileset ? tileset.tilesLoaded : true) &&
+                 (viewer.scene.globe && viewer.scene.globe.show ? viewer.scene.globe.tilesLoaded : true);
+      stable = ok ? stable + 1 : 0;
+      status(ok ? "Tiles cargados" :
+        `Cargando tiles… ${tilesPending} pendientes (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+      if (stable >= stableFrames) return resolve(true);
+      if (performance.now() - t0 > timeoutMs) return resolve(false);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function drawOverlay(i) {
+  const ov = $("overlay"), ctx = ov.getContext("2d");
+  ctx.clearRect(0, 0, ov.width, ov.height);
+  if (!$("chkOverlay").checked) return;
+  // verde: proyección del script (labels_plan.csv)
+  const L = labels && labels[i];
+  if (L && L.visible_poly) {
+    const pts = L.visible_poly.split(";").map(p => p.trim().split(/\s+/).map(Number));
+    ctx.strokeStyle = "#0f0"; ctx.lineWidth = 2; ctx.beginPath();
+    pts.forEach(([x, y], k) => k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+    ctx.closePath(); ctx.stroke();
+  }
+  // rosa: proyección de la propia Cesium de las mismas esquinas
+  const toWin = Cesium.SceneTransforms.worldToWindowCoordinates || Cesium.SceneTransforms.wgs84ToWindowCoordinates;
+  if (poses && toWin) {
+    const sx = ov.width / viewer.canvas.clientWidth;
+    ctx.strokeStyle = "#f4a"; ctx.lineWidth = 2;
+    let maxd = 0;
+    poses.runway_corners_ecef.forEach((c, k) => {
+      if (!L || L["u" + (k + 1)] === "") return;
+      const q = toWin(viewer.scene, new Cesium.Cartesian3(...c));
+      if (q) maxd = Math.max(maxd, Math.hypot(q.x * sx - +L["u" + (k + 1)], q.y * sx - +L["v" + (k + 1)]));
+    });
+    if (maxd > 2) log(`AVISO frame ${i}: verde y rosa difieren ${maxd.toFixed(1)} px`);
+    for (const c of poses.runway_corners_ecef) {
+      const C = new Cesium.Cartesian3(...c);
+      const rel = Cesium.Cartesian3.subtract(C, viewer.camera.positionWC, new Cesium.Cartesian3());
+      if (Cesium.Cartesian3.dot(rel, viewer.camera.directionWC) <= 0.5) continue; // detrás de la cámara
+      const p = toWin(viewer.scene, C);
+      if (!p) continue;
+      const x = p.x * sx, y = p.y * sx;
+      ctx.beginPath(); ctx.moveTo(x - 8, y); ctx.lineTo(x + 8, y); ctx.moveTo(x, y - 8); ctx.lineTo(x, y + 8); ctx.stroke();
+    }
+  }
+}
+
+async function showFrame(i) {
+  if (!poses || !viewer) return;
+  const f = poses.frames[i];
+  $("fLabel").textContent = `${i} / ${poses.frames.length - 1}` + (L_dist(i));
+  setPose(f);
+  await waitTiles(15000, 3);
+  drawOverlay(i);
+  posedAt = Cesium.Cartesian3.clone(viewer.camera.positionWC);
+}
+function L_dist(i) { const L = labels && labels[i]; return L ? `  (${L.phase || ""} d=${(+L.dist_to_thr_m).toFixed(0)} m)` : ""; }
+
+// ---------- render en lote ----------
+async function exists(name) {
+  try { const r = await fetch("/run/cesium_frames/" + name, { method: "HEAD" }); return r.ok; } catch (e) { return false; }
+}
+
+async function renderAll() {
+  const a = Number($("from").value), b = Number($("to").value), s = Math.max(1, Number($("step").value));
+  stopFlag = false; $("btnRender").disabled = true; $("btnStop").disabled = false;
+  ctrlInputs(false);
+  $("overlay").getContext("2d").clearRect(0, 0, $("overlay").width, $("overlay").height);
+  const t0 = performance.now(); let done = 0, timeouts = 0;
+  for (let i = a; i <= b && !stopFlag; i += s) {
+    const f = poses.frames[i];
+    if ($("chkSkip").checked && await exists(f.file)) continue;
+    setPose(f);
+    const ok = await waitTiles(Number($("tmo").value) * 1000, 6);
+    if (!ok) timeouts++;
+    if (Cesium.Cartesian3.distance(viewer.camera.positionWC, new Cesium.Cartesian3(...f.pos)) > 0.01) {
+      log(`AVISO frame ${i}: la cámara se había movido; se recoloca.`);
+      setPose(f);
+    }
+    viewer.render();
+    const blob = await new Promise(r => viewer.canvas.toBlob(r, "image/png"));
+    const res = await fetch("/save/" + f.file, { method: "POST", body: blob });
+    if (!res.ok) { log("Error guardando " + f.file); break; }
+    done++;
+    $("fLabel").textContent = `${i} / ${poses.frames.length - 1}` + L_dist(i);
+    if (done % 25 === 0) {
+      const sec = (performance.now() - t0) / 1000;
+      log(`${done} frames (${(sec / done).toFixed(2)} s/frame), timeouts: ${timeouts}`);
+    }
+  }
+  log(`Fin: ${done} frames guardados, ${timeouts} con carga incompleta.`);
+  status("");
+  $("btnRender").disabled = false; $("btnStop").disabled = true;
+  ctrlInputs(true);
+}
+function ctrlInputs(on) { if (viewer) viewer.scene.screenSpaceCameraController.enableInputs = on; }
+
+// ---------- marcado de esquinas ----------
+function gotoLatLon() {
+  clearOverlay();
+  const [lat, lon] = $("goto").value.split(",").map(Number);
+  viewer.camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(lon, lat, 1500),
+    orientation: { heading: 0, pitch: Cesium.Math.toRadians(-89.9), roll: 0 },
+  });
+}
+
+function togglePick() {
+  picking = !picking;
+  clearOverlay();
+  $("btnPick").textContent = picking ? "Desactivar marcado" : "Activar marcado";
+  $("btnUndo").disabled = $("btnCopy").disabled = !picking && picked.length === 0;
+  if (picking) {
+    pickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    pickHandler.setInputAction((ev) => {
+      if (picked.length >= 4) { log("Ya hay 4 esquinas. Usa Deshacer para corregir."); return; }
+      const p = viewer.scene.pickPosition(ev.position);
+      if (!Cesium.defined(p)) { log("No se pudo leer la superficie ahí; acércate más."); return; }
+      const c = Cesium.Cartographic.fromCartesian(p);
+      const pt = [Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude), c.height];
+      picked.push(pt);
+      viewer.entities.add({ position: p, point: { pixelSize: 9, color: Cesium.Color.YELLOW, disableDepthTestDistance: Infinity },
+        label: { text: String(picked.length), pixelOffset: new Cesium.Cartesian2(10, -10), font: "14px sans-serif",
+                 disableDepthTestDistance: Infinity } });
+      const names = ["umbral-izq", "umbral-der", "fondo-der", "fondo-izq"];
+      log(`${names[picked.length - 1]}: ${pt[0].toFixed(7)}, ${pt[1].toFixed(7)}, h=${pt[2].toFixed(2)} m`);
+      $("btnUndo").disabled = $("btnCopy").disabled = false;
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  } else if (pickHandler) { pickHandler.destroy(); pickHandler = null; }
+}
+
+function undoPick() {
+  picked.pop();
+  const ents = viewer.entities.values; if (ents.length) viewer.entities.remove(ents[ents.length - 1]);
+  log(`Quedan ${picked.length} esquinas.`);
+}
+
+async function copyCorners() {
+  if (picked.length !== 4) { log("Necesitas exactamente 4 esquinas."); return; }
+  const txt = JSON.stringify({ runway: { corners_llh: picked.map(p => [+p[0].toFixed(8), +p[1].toFixed(8), +p[2].toFixed(3)]) } }, null, 2);
+  try { await navigator.clipboard.writeText(txt); log("Copiado al portapapeles:"); } catch (e) { log("Cópialo a mano:"); }
+  log(txt);
+}
+
+// ---------- eventos ----------
+$("btnLoad").onclick = initViewer;
+if (typeof Cesium === "undefined")
+  log("ERROR: no se pudo descargar CesiumJS desde cdn.jsdelivr.net. Revisa la conexión, el proxy o el bloqueador de anuncios.");
+$("btnGoto").onclick = gotoLatLon;
+$("btnPick").onclick = togglePick;
+$("btnUndo").onclick = undoPick;
+$("btnCopy").onclick = copyCorners;
+$("btnRender").onclick = renderAll;
+$("btnStop").onclick = () => { stopFlag = true; };
+$("slider").oninput = (e) => showFrame(Number(e.target.value));
+$("chkOverlay").onchange = () => showFrame(Number($("slider").value));
+loadRun();
+</script>
+</body>
+</html>

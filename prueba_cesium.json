@@ -1,0 +1,55 @@
+{
+  "runway": {
+    "name": "PRUEBA",
+    "corners_llh": [
+      [
+        40.46291148,
+        -3.5541479,
+        639.465
+      ],
+      [
+        40.46323157,
+        -3.5535905,
+        639.332
+      ],
+      [
+        40.48503064,
+        -3.57572352,
+        658.666
+      ],
+      [
+        40.48470245,
+        -3.57627786,
+        658.753
+      ]
+    ]
+  },
+  "trajectory": {
+    "start_dist_m": 1000.0,
+    "fps": 30,
+    "frame_step": 1,
+    "seed": 1,
+    "rollout_m": 500.0,
+    "rollout_end_speed_mps": 35.0,
+    "lateral_dev_m": 6.0,
+    "vertical_dev_m": 2.0,
+    "crab_deg": 1.0,
+    "roll_deg": 1.0,
+    "pitch_var_deg": 0.3,
+    "noise_period_s": [
+      12.0,
+      45.0
+    ]
+  },
+  "camera": {
+    "hfov_deg": 60.0,
+    "offset_body_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "tilt_deg": 0.0,
+    "plan_width": 1920,
+    "plan_height": 1080
+  }
+}

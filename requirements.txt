@@ -1,0 +1,5 @@
+numpy
+opencv-python
+# Solo para capturar en MSFS (modo capturar/leer):
+# mss
+# SimConnect
