@@ -23,8 +23,8 @@ from exactly the planned camera pose, so the labels match the rendered images.
 | `cesium_render.html` | Browser UI: load 3D source, mark runway corners, preview poses with check overlay, batch render. |
 | `cesium_test.json` | Example config that overrides keys of `CONFIG`. |
 | `README.md` | User workflow, ground-truth description and troubleshooting. |
-| `activar_venv.bat` | Creates/repairs `.venv/` and opens a PowerShell with it activated. Use it to run everything. |
-| `python-embebido/` | Portable Python interpreter the venv is built from. |
+| `activate_venv.bat` | Creates/repairs `.venv/` and opens a PowerShell with it activated. Use it to run everything. |
+| `python-embedded/` | Portable Python interpreter the venv is built from. |
 
 Pipeline: mark corners (`serve_capture.py` + page) → `approach_gen.py plan` →
 render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
@@ -42,18 +42,18 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
   `SimConnect` for MSFS). Keep imports of optional libraries inside the functions that need them.
 
 ## Python environment
-- Always run the project through `activar_venv.bat` (Windows). It creates `.venv/` if
-  missing (optionally from the portable interpreter in `python-embebido/`), rewrites
+- Always run the project through `activate_venv.bat` (Windows). It creates `.venv/` if
+  missing (optionally from the portable interpreter in `python-embedded/`), rewrites
   `.venv/pyvenv.cfg` so the venv keeps working after the folder is moved, and opens a
   PowerShell session with the venv activated. Run every `python` command from that session.
-- Non-interactive tools that cannot use the opened session should run `activar_venv.bat`
+- Non-interactive tools that cannot use the opened session should run `activate_venv.bat`
   once to set up the venv and then call `.venv\Scripts\python.exe` directly — never the
   system `python`.
-- `python-embebido/` (portable Python) is committed; `.venv/` is not (see `.gitignore`).
+- `python-embedded/` (portable Python) is committed; `.venv/` is not (see `.gitignore`).
   Install dependencies inside the venv with `pip install -r requirements.txt`.
 
 ## Checks before committing
-Run these from the session opened by `activar_venv.bat`:
+Run these from the session opened by `activate_venv.bat`:
 ```bash
 python -m py_compile approach_gen.py serve_capture.py
 python approach_gen.py --help
