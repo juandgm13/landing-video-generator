@@ -1,0 +1,54 @@
+# AGENTS.md
+
+Guidance for AI coding agents (and humans) working in this repository.
+
+## Language rules
+- **Everything in English**: commit messages, PR titles/descriptions, UI text in
+  `cesium_render.html` (labels, buttons, hints, log/status messages), CLI output and
+  `--help` text, code comments, docstrings, identifiers and documentation.
+- Values written to output data (`labels_plan.csv`, `meta.json`, `cesium_poses.json`)
+  are English too (e.g. phases `approach` / `flare` / `rollout`).
+- Write commit messages in the imperative mood ("Add rollout speed option"), with a short
+  summary line (≤ 72 chars) and an optional body explaining why.
+
+## Project overview
+Synthetic runway-approach / landing video generator with per-frame ground truth.
+A Python planner computes the trajectory and labels; a CesiumJS page renders each frame
+from exactly the planned camera pose, so the labels match the rendered images.
+
+| File | Role |
+|------|------|
+| `approach_gen.py` | CLI. Modes: `plan` (trajectory + labels + `cesium_poses.json`), `overlay`, `video`, and MSFS-only `read` / `capture` (SimConnect, Windows). Holds the default `CONFIG`. |
+| `serve_capture.py` | Local HTTP server: serves `cesium_render.html`, exposes the run folder under `/run/`, saves POSTed frames to `<run>/cesium_frames/`. |
+| `cesium_render.html` | Browser UI: load 3D source, mark runway corners, preview poses with check overlay, batch render. |
+| `cesium_test.json` | Example config that overrides keys of `CONFIG`. |
+| `README.md` | User workflow, ground-truth description and troubleshooting. |
+
+Pipeline: mark corners (`serve_capture.py` + page) → `approach_gen.py plan` →
+render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
+
+## Conventions to preserve
+- Corner order: threshold-left, threshold-right, far-right, far-left (looking in the landing direction).
+- Frames: local ENU with origin at the threshold center; camera frame follows OpenCV
+  (x right, y down, z forward). Heading true clockwise, pitch + nose up, roll + right wing down.
+- Label projection (`camera_pose` / `camera_coords`) and the Cesium export
+  (`write_cesium_poses`) must use the same rotation; if you change one, change both and
+  check that the green (labels) and pink (Cesium) overlays still match in the page.
+- If you change the columns of `labels_plan.csv` (`LABEL_FIELDS`) or the `meta.json`
+  structure, update `README.md` and the CSV parsing in `cesium_render.html`.
+- Python 3.9+, dependencies limited to `numpy` and `opencv-python` (plus optional `mss`,
+  `SimConnect` for MSFS). Keep imports of optional libraries inside the functions that need them.
+
+## Checks before committing
+```bash
+python -m py_compile approach_gen.py serve_capture.py
+python approach_gen.py --help
+python approach_gen.py plan --config cesium_test.json --out runs/check --preview
+```
+The last command must finish without errors and write `labels_plan.csv`, `meta.json`,
+`cesium_poses.json` and `preview.mp4` in `runs/check/`.
+
+## Do not commit
+- Generated outputs: `runs/`, frames, `*.mp4` (already in `.gitignore`).
+- Cesium ion tokens or Google API keys. The page stores them only in the browser's
+  `localStorage`; never hardcode them.

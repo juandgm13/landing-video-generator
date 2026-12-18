@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Render de aproximación con CesiumJS</title>
+<title>CesiumJS approach render</title>
 <script>window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/";</script>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Cesium.js"></script>
 <link href="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
@@ -35,57 +35,57 @@
 <div id="wrap">
   <div id="panel">
     <fieldset>
-      <legend>1. Fuente de datos 3D</legend>
+      <legend>1. 3D data source</legend>
       <select id="source">
         <option value="ion-google">Cesium ion: Google Photorealistic 3D Tiles</option>
-        <option value="ion-terrain">Cesium ion: World Terrain + imagen Bing</option>
-        <option value="google">Google Map Tiles API (clave propia)</option>
+        <option value="ion-terrain">Cesium ion: World Terrain + Bing imagery</option>
+        <option value="google">Google Map Tiles API (own key)</option>
       </select>
-      <label>Token / clave <input id="key" type="password" placeholder="token de Cesium ion o API key de Google"></label>
+      <label>Token / key <input id="key" type="password" placeholder="Cesium ion token or Google API key"></label>
       <div class="row">
-        <label>Calidad (SSE) <input id="sse" type="number" value="4" min="1" max="16" step="1"></label>
-        <label>Hora UTC <input id="time" type="text" value="2026-06-15T10:00:00Z"></label>
+        <label>Quality (SSE) <input id="sse" type="number" value="4" min="1" max="16" step="1"></label>
+        <label>UTC time <input id="time" type="text" value="2026-06-15T10:00:00Z"></label>
       </div>
-      <button id="btnLoad">Cargar</button>
+      <button id="btnLoad">Load</button>
     </fieldset>
 
     <fieldset>
-      <legend>2. Marcar esquinas de la pista</legend>
+      <legend>2. Mark runway corners</legend>
       <div class="row"><input id="goto" type="text" value="40.4719, -3.5626" style="flex:1">
-        <button id="btnGoto" disabled>Ir</button></div>
-      <div class="muted">Activa el modo, acércate a la pista y haz clic en este orden:
-        umbral-izq, umbral-der, fondo-der, fondo-izq (mirando en el sentido del aterrizaje).</div>
+        <button id="btnGoto" disabled>Go</button></div>
+      <div class="muted">Enable marking, zoom in on the runway and click in this order:
+        threshold-left, threshold-right, far-right, far-left (looking in the landing direction).</div>
       <div class="row" style="margin-top:6px">
-        <button id="btnPick" disabled>Activar marcado</button>
-        <button id="btnUndo" disabled>Deshacer</button>
-        <button id="btnCopy" disabled>Copiar JSON</button>
+        <button id="btnPick" disabled>Enable marking</button>
+        <button id="btnUndo" disabled>Undo</button>
+        <button id="btnCopy" disabled>Copy JSON</button>
       </div>
     </fieldset>
 
     <fieldset>
-      <legend>3. Previsualizar y renderizar</legend>
+      <legend>3. Preview and render</legend>
       <div id="status" class="muted" style="min-height:1.2em"></div>
       <label>Frame <span id="fLabel">-</span>
         <input id="slider" type="range" min="0" max="0" value="0" style="width:100%" disabled></label>
-      <label><input id="chkOverlay" type="checkbox" checked> Superponer etiquetas de comprobación</label>
-      <div class="muted">Verde: pista según las etiquetas. Cruces rosas: esquinas según Cesium.
-        Deben coincidir entre sí y con la pista real. No salen en los frames renderizados.</div>
+      <label><input id="chkOverlay" type="checkbox" checked> Overlay check labels</label>
+      <div class="muted">Green: runway from the labels. Pink crosses: corners according to Cesium.
+        They must match each other and the real runway. They are not drawn in rendered frames.</div>
       <div class="row">
-        Desde <input id="from" type="number" value="0" min="0">
-        hasta <input id="to" type="number" value="0" min="0">
-        paso <input id="step" type="number" value="1" min="1">
+        From <input id="from" type="number" value="0" min="0">
+        to <input id="to" type="number" value="0" min="0">
+        step <input id="step" type="number" value="1" min="1">
       </div>
-      <label><input id="chkSkip" type="checkbox" checked> Saltar frames ya guardados</label>
-      <label>Espera máxima por frame (s) <input id="tmo" type="number" value="60" min="5" step="5"></label>
+      <label><input id="chkSkip" type="checkbox" checked> Skip frames already saved</label>
+      <label>Max wait per frame (s) <input id="tmo" type="number" value="60" min="5" step="5"></label>
       <div class="row">
-        <button id="btnRender" disabled>Renderizar</button>
-        <button id="btnStop" disabled>Parar</button>
+        <button id="btnRender" disabled>Render</button>
+        <button id="btnStop" disabled>Stop</button>
       </div>
     </fieldset>
     <div id="log"></div>
   </div>
   <div id="stage"><div id="cesium"></div><canvas id="overlay"></canvas>
-    <div id="hint">Pega el token y pulsa «Cargar» en el panel de la izquierda.</div></div>
+    <div id="hint">Paste the token and press "Load" in the left panel.</div></div>
 </div>
 
 <script>
@@ -96,24 +96,24 @@ const log = (m) => { const el = $("log"); el.textContent += m + "\n"; el.scrollT
 let viewer = null, tileset = null, poses = null, labels = null, tilesPending = 0;
 const tsOpts = (sse) => ({
   showCreditsOnScreen: true, maximumScreenSpaceError: sse,
-  cacheBytes: 2 * 1024 ** 3, maximumCacheOverflowBytes: 1024 ** 3,  // caché grande: no re-descargar
+  cacheBytes: 2 * 1024 ** 3, maximumCacheOverflowBytes: 1024 ** 3,  // large cache: avoid re-downloading
   foveatedScreenSpaceError: false,
 });
 function status(t) { $("status").textContent = t; }
 let picking = false, picked = [], pickHandler = null, stopFlag = false;
 
-// ---------- almacenamiento ligero de la clave (solo en este navegador) ----------
+// ---------- lightweight key storage (this browser only) ----------
 function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function recall(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 $("source").value = recall("src") || "ion-google";
 $("key").value = recall("key_" + $("source").value) || "";
 $("source").addEventListener("change", () => { $("key").value = recall("key_" + $("source").value) || ""; });
 
-// ---------- datos de la ejecución (generados por approach_gen.py plan) ----------
+// ---------- run data (generated by approach_gen.py plan) ----------
 async function loadRun() {
   try {
     const r = await fetch("/run/cesium_poses.json");
-    if (!r.ok) throw new Error("sin poses");
+    if (!r.ok) throw new Error("no poses");
     poses = await r.json();
     $("cesium").style.width = poses.width + "px";
     $("cesium").style.height = poses.height + "px";
@@ -121,7 +121,7 @@ async function loadRun() {
     $("slider").max = n - 1; $("to").value = n - 1; $("to").max = n - 1;
     log(`Poses: ${n} frames, ${poses.width}x${poses.height}, HFOV ${poses.hfov_deg}°`);
   } catch (e) {
-    log("No hay cesium_poses.json todavía: solo modo de marcado de esquinas.");
+    log("No cesium_poses.json yet: corner marking mode only.");
   }
   try {
     const r = await fetch("/run/labels_plan.csv");
@@ -133,11 +133,11 @@ async function loadRun() {
   } catch (e) {}
 }
 
-// ---------- visor ----------
+// ---------- viewer ----------
 async function initViewer() {
   const src = $("source").value, key = $("key").value.trim();
   store("src", src); store("key_" + src, key);
-  if (!key) { log("Falta el token / clave."); return; }
+  if (!key) { log("Missing token / key."); return; }
   if (viewer) { viewer.destroy(); viewer = null; tileset = null; }
 
   const opts = {
@@ -167,23 +167,23 @@ async function initViewer() {
             tsOpts(sse));
       viewer.scene.primitives.add(tileset);
       tileset.loadProgress.addEventListener((pending, processing) => { tilesPending = pending + processing; });
-      // Sin globo no hay atmósfera por defecto: cielo azul en lugar de estrellas
+      // Without a globe there is no atmosphere by default: blue sky instead of stars
       viewer.scene.skyAtmosphere.show = true;
     }
   } catch (e) {
-    log("Error al cargar la fuente: " + e); return;
+    log("Error loading the source: " + e); return;
   }
 
   viewer.clock.shouldAnimate = false;
-  if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;   // sin estrellas
-  if (viewer.scene.sun) viewer.scene.sun.show = false;         // sin disco solar dibujado
+  if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;   // no stars
+  if (viewer.scene.sun) viewer.scene.sun.show = false;         // no sun disc drawn
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#a9c8e8");
-  try { viewer.clock.currentTime = Cesium.JulianDate.fromIso8601($("time").value); } catch (e) { log("Hora no válida"); }
+  try { viewer.clock.currentTime = Cesium.JulianDate.fromIso8601($("time").value); } catch (e) { log("Invalid time"); }
   const fr = viewer.camera.frustum;
   fr.near = 0.5;
-  if (poses) fr.fov = Cesium.Math.toRadians(poses.hfov_deg); // con ancho>alto, fov es el horizontal
+  if (poses) fr.fov = Cesium.Math.toRadians(poses.hfov_deg); // with width>height, fov is the horizontal one
 
-  // forzar resolución exacta del buffer = tamaño pedido
+  // force exact buffer resolution = requested size
   viewer.resolutionScale = 1.0;
   viewer.resize();
   if (poses && (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height)) {
@@ -200,18 +200,18 @@ async function initViewer() {
   viewer.camera.changed.addEventListener(() => {
     if (posedAt && Cesium.Cartesian3.distance(posedAt, viewer.camera.positionWC) > 0.05) clearOverlay();
   });
-  log(`Visor listo. Buffer ${viewer.canvas.width}x${viewer.canvas.height}`);
+  log(`Viewer ready. Buffer ${viewer.canvas.width}x${viewer.canvas.height}`);
   const hint = $("hint"); if (hint) hint.remove();
   if (poses && (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height))
-    log("AVISO: el buffer no coincide con el tamaño de las poses; las etiquetas no cuadrarán. Pon el zoom del navegador al 100%.");
+    log("WARNING: the buffer does not match the pose size; labels will not line up. Set the browser zoom to 100%.");
 
   ["btnGoto", "btnPick"].forEach(id => $(id).disabled = false);
   if (poses) { ["slider", "btnRender"].forEach(id => $(id).disabled = false); showFrame(Number($("slider").value)); }
   else gotoLatLon();
 }
 
-// ---------- utilidades de cámara ----------
-let posedAt = null;   // posición de la cámara cuando se dibujó el overlay
+// ---------- camera utilities ----------
+let posedAt = null;   // camera position when the overlay was drawn
 function clearOverlay() { const ov = $("overlay"); ov.getContext("2d").clearRect(0, 0, ov.width, ov.height); posedAt = null; }
 
 function setPose(f) {
@@ -229,8 +229,8 @@ function waitTiles(timeoutMs = 30000, stableFrames = 6) {
       const ok = (tileset ? tileset.tilesLoaded : true) &&
                  (viewer.scene.globe && viewer.scene.globe.show ? viewer.scene.globe.tilesLoaded : true);
       stable = ok ? stable + 1 : 0;
-      status(ok ? "Tiles cargados" :
-        `Cargando tiles… ${tilesPending} pendientes (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+      status(ok ? "Tiles loaded" :
+        `Loading tiles… ${tilesPending} pending (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
       if (stable >= stableFrames) return resolve(true);
       if (performance.now() - t0 > timeoutMs) return resolve(false);
       requestAnimationFrame(tick);
@@ -243,7 +243,7 @@ function drawOverlay(i) {
   const ov = $("overlay"), ctx = ov.getContext("2d");
   ctx.clearRect(0, 0, ov.width, ov.height);
   if (!$("chkOverlay").checked) return;
-  // verde: proyección del script (labels_plan.csv)
+  // green: the script's projection (labels_plan.csv)
   const L = labels && labels[i];
   if (L && L.visible_poly) {
     const pts = L.visible_poly.split(";").map(p => p.trim().split(/\s+/).map(Number));
@@ -251,7 +251,7 @@ function drawOverlay(i) {
     pts.forEach(([x, y], k) => k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
     ctx.closePath(); ctx.stroke();
   }
-  // rosa: proyección de la propia Cesium de las mismas esquinas
+  // pink: Cesium's own projection of the same corners
   const toWin = Cesium.SceneTransforms.worldToWindowCoordinates || Cesium.SceneTransforms.wgs84ToWindowCoordinates;
   if (poses && toWin) {
     const sx = ov.width / viewer.canvas.clientWidth;
@@ -262,11 +262,11 @@ function drawOverlay(i) {
       const q = toWin(viewer.scene, new Cesium.Cartesian3(...c));
       if (q) maxd = Math.max(maxd, Math.hypot(q.x * sx - +L["u" + (k + 1)], q.y * sx - +L["v" + (k + 1)]));
     });
-    if (maxd > 2) log(`AVISO frame ${i}: verde y rosa difieren ${maxd.toFixed(1)} px`);
+    if (maxd > 2) log(`WARNING frame ${i}: green and pink differ by ${maxd.toFixed(1)} px`);
     for (const c of poses.runway_corners_ecef) {
       const C = new Cesium.Cartesian3(...c);
       const rel = Cesium.Cartesian3.subtract(C, viewer.camera.positionWC, new Cesium.Cartesian3());
-      if (Cesium.Cartesian3.dot(rel, viewer.camera.directionWC) <= 0.5) continue; // detrás de la cámara
+      if (Cesium.Cartesian3.dot(rel, viewer.camera.directionWC) <= 0.5) continue; // behind the camera
       const p = toWin(viewer.scene, C);
       if (!p) continue;
       const x = p.x * sx, y = p.y * sx;
@@ -286,7 +286,7 @@ async function showFrame(i) {
 }
 function L_dist(i) { const L = labels && labels[i]; return L ? `  (${L.phase || ""} d=${(+L.dist_to_thr_m).toFixed(0)} m)` : ""; }
 
-// ---------- render en lote ----------
+// ---------- batch render ----------
 async function exists(name) {
   try { const r = await fetch("/run/cesium_frames/" + name, { method: "HEAD" }); return r.ok; } catch (e) { return false; }
 }
@@ -304,13 +304,13 @@ async function renderAll() {
     const ok = await waitTiles(Number($("tmo").value) * 1000, 6);
     if (!ok) timeouts++;
     if (Cesium.Cartesian3.distance(viewer.camera.positionWC, new Cesium.Cartesian3(...f.pos)) > 0.01) {
-      log(`AVISO frame ${i}: la cámara se había movido; se recoloca.`);
+      log(`WARNING frame ${i}: the camera had moved; repositioning.`);
       setPose(f);
     }
     viewer.render();
     const blob = await new Promise(r => viewer.canvas.toBlob(r, "image/png"));
     const res = await fetch("/save/" + f.file, { method: "POST", body: blob });
-    if (!res.ok) { log("Error guardando " + f.file); break; }
+    if (!res.ok) { log("Error saving " + f.file); break; }
     done++;
     $("fLabel").textContent = `${i} / ${poses.frames.length - 1}` + L_dist(i);
     if (done % 25 === 0) {
@@ -318,14 +318,14 @@ async function renderAll() {
       log(`${done} frames (${(sec / done).toFixed(2)} s/frame), timeouts: ${timeouts}`);
     }
   }
-  log(`Fin: ${done} frames guardados, ${timeouts} con carga incompleta.`);
+  log(`Done: ${done} frames saved, ${timeouts} with incomplete loading.`);
   status("");
   $("btnRender").disabled = false; $("btnStop").disabled = true;
   ctrlInputs(true);
 }
 function ctrlInputs(on) { if (viewer) viewer.scene.screenSpaceCameraController.enableInputs = on; }
 
-// ---------- marcado de esquinas ----------
+// ---------- corner marking ----------
 function gotoLatLon() {
   clearOverlay();
   const [lat, lon] = $("goto").value.split(",").map(Number);
@@ -338,21 +338,21 @@ function gotoLatLon() {
 function togglePick() {
   picking = !picking;
   clearOverlay();
-  $("btnPick").textContent = picking ? "Desactivar marcado" : "Activar marcado";
+  $("btnPick").textContent = picking ? "Disable marking" : "Enable marking";
   $("btnUndo").disabled = $("btnCopy").disabled = !picking && picked.length === 0;
   if (picking) {
     pickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     pickHandler.setInputAction((ev) => {
-      if (picked.length >= 4) { log("Ya hay 4 esquinas. Usa Deshacer para corregir."); return; }
+      if (picked.length >= 4) { log("4 corners already marked. Use Undo to fix them."); return; }
       const p = viewer.scene.pickPosition(ev.position);
-      if (!Cesium.defined(p)) { log("No se pudo leer la superficie ahí; acércate más."); return; }
+      if (!Cesium.defined(p)) { log("Could not read the surface there; zoom in closer."); return; }
       const c = Cesium.Cartographic.fromCartesian(p);
       const pt = [Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude), c.height];
       picked.push(pt);
       viewer.entities.add({ position: p, point: { pixelSize: 9, color: Cesium.Color.YELLOW, disableDepthTestDistance: Infinity },
         label: { text: String(picked.length), pixelOffset: new Cesium.Cartesian2(10, -10), font: "14px sans-serif",
                  disableDepthTestDistance: Infinity } });
-      const names = ["umbral-izq", "umbral-der", "fondo-der", "fondo-izq"];
+      const names = ["threshold-left", "threshold-right", "far-right", "far-left"];
       log(`${names[picked.length - 1]}: ${pt[0].toFixed(7)}, ${pt[1].toFixed(7)}, h=${pt[2].toFixed(2)} m`);
       $("btnUndo").disabled = $("btnCopy").disabled = false;
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
@@ -362,20 +362,20 @@ function togglePick() {
 function undoPick() {
   picked.pop();
   const ents = viewer.entities.values; if (ents.length) viewer.entities.remove(ents[ents.length - 1]);
-  log(`Quedan ${picked.length} esquinas.`);
+  log(`${picked.length} corners left.`);
 }
 
 async function copyCorners() {
-  if (picked.length !== 4) { log("Necesitas exactamente 4 esquinas."); return; }
+  if (picked.length !== 4) { log("You need exactly 4 corners."); return; }
   const txt = JSON.stringify({ runway: { corners_llh: picked.map(p => [+p[0].toFixed(8), +p[1].toFixed(8), +p[2].toFixed(3)]) } }, null, 2);
-  try { await navigator.clipboard.writeText(txt); log("Copiado al portapapeles:"); } catch (e) { log("Cópialo a mano:"); }
+  try { await navigator.clipboard.writeText(txt); log("Copied to clipboard:"); } catch (e) { log("Copy it manually:"); }
   log(txt);
 }
 
-// ---------- eventos ----------
+// ---------- events ----------
 $("btnLoad").onclick = initViewer;
 if (typeof Cesium === "undefined")
-  log("ERROR: no se pudo descargar CesiumJS desde cdn.jsdelivr.net. Revisa la conexión, el proxy o el bloqueador de anuncios.");
+  log("ERROR: could not download CesiumJS from cdn.jsdelivr.net. Check your connection, proxy or ad blocker.");
 $("btnGoto").onclick = gotoLatLon;
 $("btnPick").onclick = togglePick;
 $("btnUndo").onclick = undoPick;

@@ -1,0 +1,99 @@
+# Landing Video Generator — first CesiumJS test
+
+Generates synthetic runway-approach and landing videos with per-frame ground truth
+(camera pose, runway corners in pixels, visible runway polygon), rendered with CesiumJS
+on top of Google Photorealistic 3D Tiles or Cesium World Terrain.
+
+## Files (all in the same folder)
+- `approach_gen.py`: generates the trajectory, labels and camera poses; also draws the overlay and builds the video.
+- `serve_capture.py`: local server that serves the page and saves frames to disk.
+- `cesium_render.html`: CesiumJS page to mark the runway, preview and render.
+- `cesium_test.json`: test configuration: stabilized approach from 1 km, flare, touchdown and 500 m rollout along the runway; 30 fps, 1920x1080.
+
+## 0. Requirements (once)
+1. Python 3.9+: `pip install -r requirements.txt` (numpy, opencv-python)
+2. An up-to-date Chrome or Edge.
+3. Free account at https://ion.cesium.com → *Access Tokens* → copy the *Default token*.
+   (The Community plan is for personal or non-commercial use. For commercial use, choose the
+   "Google Map Tiles API" option with your own key and billing.)
+4. Optional: ffmpeg on the PATH (if missing, the video is encoded with OpenCV).
+
+## 1. Mark the runway corners (≈5 min)
+```
+python serve_capture.py --run runs/cesium_01
+```
+1. Open http://localhost:8000
+2. Source: *Cesium ion: Google Photorealistic 3D Tiles*. Paste the token and press **Load**.
+3. Type the approximate airport coordinates (lat, lon) in the "Go" field and press **Go**.
+4. Zoom in on the runway threshold you will land on (wheel: zoom; left click and drag: pan;
+   right click or Ctrl+drag: tilt).
+5. Press **Enable marking** and click the 4 corners, looking in the landing direction:
+   **1 threshold-left, 2 threshold-right, 3 far-right, 4 far-left**.
+   For the far corners you will need to move to the other end of the runway.
+   If you miss one, press **Undo**.
+6. Press **Copy JSON** and paste the `corners_llh` list into `cesium_test.json`, replacing the existing value.
+7. Stop the server (Ctrl+C).
+
+> Mark the corners with the same source you will render with. Google 3D Tiles heights and
+> World Terrain heights do not match.
+
+## 2. Generate trajectory, labels and poses
+```
+python approach_gen.py plan --config cesium_test.json --out runs/cesium_01 --preview
+```
+Check in the output that the runway heading and length are correct.
+`preview.mp4` shows a schematic runway and is useful to review the trajectory.
+
+## 3. Render
+```
+python serve_capture.py --run runs/cesium_01
+```
+1. Open http://localhost:8000 with the browser zoom at **100%** and press **Load** again. At 1920x1080 the viewer is wider than the window: you may need to scroll to see parts of the page; this is expected and does not affect the render.
+2. Move the **Frame** slider: the pink crosses (Cesium) and the green polygon (labels) must
+   fall on the real runway corners. If they don't, check the corner order.
+3. For a quick first attempt, render from 0 to 50 and check the result.
+4. Then set the full range and press **Render**. The tab must stay in the foreground.
+   Frames are saved to `runs/cesium_01/cesium_frames/`. If you stop it, pressing Render again
+   resumes (option "Skip frames already saved").
+
+Rough timing: 0.5 to 3 s per frame depending on the connection; about 920 frames in the test (31 s of video).
+
+## 4. Verify and build the video
+```
+python approach_gen.py overlay --out runs/cesium_01 --frames cesium_frames --labels labels_plan.csv
+python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --config cesium_test.json
+python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --overlay --config cesium_test.json
+```
+
+## Ground truth
+- `labels_plan.csv`: one row per frame with the phase (`approach` / `flare` / `rollout`), the pose,
+  the distance to the threshold (negative = already over the runway), the height above the runway, the deviations,
+  the 4 corners in pixels (empty if behind the camera), the visible runway polygon clipped to the image
+  (`visible_poly`), its bounding box and whether the whole runway is visible.
+  Since Cesium places the camera exactly at the planned pose, these labels are valid as is.
+- `meta.json`: K matrix, image size, corners and conventions.
+
+## Useful settings
+- More trajectories: `--seed 2`, `--seed 3`… with a different `--out` folder each time.
+- Full approach: in the JSON, `"start_dist_m": 7400`.
+- More or less wobble: `lateral_dev_m`, `vertical_dev_m`, `crab_deg`, `roll_deg` and `noise_period_s`
+  (longer periods = smoother motion). All noise fades out by touchdown.
+- Touchdown and rollout: `flare_height_m`, `flare_float_m`, `eye_height_m` (camera height on the ground),
+  `rollout_m` (0 = end at touchdown) and `rollout_end_speed_mps`.
+- Sharper images: lower *Quality (SSE)* to 2 (slower). To go faster, raise it to 8.
+- Time of day: *UTC time* field. Mostly affects World Terrain; in Google 3D Tiles
+  lighting is baked into the textures.
+- Attribution: if you publish images generated with Google or Cesium data, include their
+  credits (the ones shown at the bottom of the viewer).
+
+## MSFS mode (optional)
+`approach_gen.py` can also drive Microsoft Flight Simulator 2024 through SimConnect
+(`read` and `capture` modes, Windows only). Install `mss` and `SimConnect` (see `requirements.txt`)
+and run `python approach_gen.py --help` for details.
+
+## Common problems
+- **"Error loading the source"**: the token is wrong or the asset is not available in your account.
+  Try *World Terrain + Bing imagery*.
+- **Shifted labels**: the browser zoom is not at 100% or there is a buffer warning in the log.
+- **Blurry frames or holes**: tile loading did not finish (the log counts *timeouts*).
+  Reduce network usage from other apps or re-render those frames.
