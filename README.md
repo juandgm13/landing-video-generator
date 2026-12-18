@@ -4,10 +4,33 @@ Generates synthetic runway-approach and landing videos with per-frame ground tru
 (camera pose, runway corners in pixels, visible runway polygon), rendered with CesiumJS
 on top of Google Photorealistic 3D Tiles or Cesium World Terrain.
 
+## Approach Studio (web UI)
+All the steps below can also be done from a web interface that runs the same commands:
+```
+python studio.py
+```
+Open http://127.0.0.1:8000 in Chrome or Edge and follow the steps in the sidebar:
+1. **Run**: create a run folder in `runs/` (starting from the defaults or `cesium_test.json`) or open one.
+2. **Runway**: mark the 4 corners on the 3D map (they go straight into the config), paste them as JSON,
+   or type the runway by hand. A to-scale schematic shows the runway and the approach.
+3. **Trajectory**: every parameter with a slider; side profile, top view, attitude/speed charts and a
+   camera view update live. Drag the handles on the profile (start point and glide slope, flare height,
+   aim point, touchdown, rollout end) and on the top view (lateral deviation). Noise presets, random seed,
+   play button, undo/redo (Ctrl+Z / Ctrl+Shift+Z).
+4. **Camera**: FOV, tilt, offset and image size.
+5. **Plan & preview**: runs `approach_gen.py plan --preview`, plays `preview.mp4` next to the labels table.
+6. **Render**: CesiumJS check overlay and batch render (same as `cesium_render.html`).
+7. **Overlay & video**: runs `overlay` and `video`, frame browser (rendered / overlay / side by side) and players.
+
+The config is saved automatically to `runs/<run>/config.json`; each command is shown with a copy button so
+it can be repeated from the console, and its output appears live in the console at the bottom.
+Configs can be saved to `configs/` and loaded into other runs.
+
 ## Files (all in the same folder)
 - `approach_gen.py`: generates the trajectory, labels and camera poses; also draws the overlay and builds the video.
 - `serve_capture.py`: local server that serves the page and saves frames to disk.
 - `cesium_render.html`: CesiumJS page to mark the runway, preview and render.
+- `studio.py` + `studio/`: Approach Studio, the web UI described above.
 - `cesium_test.json`: test configuration: stabilized approach from 1 km, flare, touchdown and 500 m rollout along the runway; 30 fps, 1920x1080.
 
 ## 0. Requirements (once)

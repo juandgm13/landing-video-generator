@@ -1,0 +1,418 @@
+// CesiumJS: 3D source, corner marking (runway step) and pose check / batch render (render step).
+// Ported from cesium_render.html; tokens are kept only in this browser's localStorage.
+import { $, el, state, on, emit, setConfig, api, toast, runUrl, setRangeFill, refreshStatus } from "./core.js";
+
+const CESIUM_VER = "1.124.0";
+const CDN = `https://cdn.jsdelivr.net/npm/cesium@${CESIUM_VER}/Build/Cesium/`;
+const CORNER_NAMES = ["threshold-left", "threshold-right", "far-right", "far-left"];
+
+let Cesium = null, viewer = null, tileset = null;
+let tilesPending = 0, allLoadedSeq = 0, tileFailures = 0, memWarned = false;
+let mode = "pick";            // "pick" | "pose"
+let poses = null, labels = null, posesRun = null;
+let picking = false, picked = [], pickHandler = null, cornerEntities = [];
+let stopFlag = false, rendering = false, posedAt = null;
+
+const store = (k, v) => { try { localStorage.setItem("studio." + k, v); } catch (e) {} };
+const recall = (k) => { try { return localStorage.getItem("studio." + k); } catch (e) { return null; } };
+const status = (t) => { $("czStatus").textContent = t || ""; };
+const rlog = (m) => { const l = $("rLog"); l.textContent += m + "\n"; l.scrollTop = l.scrollHeight; };
+
+function loadCesiumLib() {
+  if (window.Cesium) return Promise.resolve(window.Cesium);
+  return new Promise((resolve, reject) => {
+    window.CESIUM_BASE_URL = CDN;
+    document.head.append(el("link", { rel: "stylesheet", href: CDN + "Widgets/widgets.css" }));
+    const s = el("script", { src: CDN + "Cesium.js" });
+    s.onload = () => resolve(window.Cesium);
+    s.onerror = () => reject(new Error("Could not download CesiumJS from cdn.jsdelivr.net (connection, proxy or ad blocker?)"));
+    document.head.append(s);
+  });
+}
+
+const tsOpts = (sse) => ({
+  showCreditsOnScreen: true, maximumScreenSpaceError: sse,
+  // the cache must fit in GPU memory, otherwise tiles are evicted and requested again in a loop
+  cacheBytes: 1024 ** 3, maximumCacheOverflowBytes: 512 * 1024 ** 2,
+  dynamicScreenSpaceError: true, foveatedScreenSpaceError: false,
+});
+
+export async function initViewer() {
+  const src = $("czSource").value, key = $("czKey").value.trim();
+  store("src", src); store("key_" + src, key);
+  store("sse", $("czSse").value); store("time", $("czTime").value);
+  if (!key) { toast("Paste a Cesium ion token or Google API key first.", "warn"); $("czKey").focus(); return; }
+  try { Cesium = await loadCesiumLib(); } catch (e) { toast(e.message, "err", 6000); return; }
+  if (viewer) { stopPicking(); viewer.destroy(); viewer = null; tileset = null; cornerEntities = []; }
+  const opts = {
+    baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+    navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
+    infoBox: false, selectionIndicator: false,
+    contextOptions: { webgl: { preserveDrawingBuffer: true } },
+  };
+  if (src.startsWith("ion")) Cesium.Ion.defaultAccessToken = key;
+  status("Loading 3D source…");
+  try {
+    if (src === "ion-terrain") {
+      opts.terrain = Cesium.Terrain.fromWorldTerrain();
+      viewer = new Cesium.Viewer("czCesium", opts);
+      viewer.scene.globe.depthTestAgainstTerrain = true;
+      viewer.scene.globe.maximumScreenSpaceError = Number($("czSse").value);
+      viewer.scene.globe.enableLighting = true;
+    } else {
+      opts.baseLayer = false; opts.globe = false;
+      viewer = new Cesium.Viewer("czCesium", opts);
+      const sse = Number($("czSse").value);
+      tileset = src === "google"
+        ? await Cesium.Cesium3DTileset.fromUrl("https://tile.googleapis.com/v1/3dtiles/root.json?key=" + encodeURIComponent(key), tsOpts(sse))
+        : await Cesium.Cesium3DTileset.fromIonAssetId(2275207, tsOpts(sse));
+      viewer.scene.primitives.add(tileset);
+      tilesPending = 0; allLoadedSeq = 0; tileFailures = 0; memWarned = false;
+      tileset.loadProgress.addEventListener((p, q) => { tilesPending = p + q; });
+      tileset.allTilesLoaded.addEventListener(() => { allLoadedSeq++; });
+      tileset.tileFailed.addEventListener((err) => {
+        tileFailures++;
+        if (tileFailures <= 5) rlog(`Tile request failed: ${err.message || err}`);
+        if (tileFailures === 5) toast("Several tile requests failed: check the token, the asset access and the quota.", "err", 6000);
+      });
+      viewer.scene.skyAtmosphere.show = true;
+    }
+  } catch (e) {
+    status(""); toast("Error loading the source: " + e, "err", 7000); return;
+  }
+  viewer.clock.shouldAnimate = false;
+  if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
+  if (viewer.scene.sun) viewer.scene.sun.show = false;
+  viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#a9c8e8");
+  try { viewer.clock.currentTime = Cesium.JulianDate.fromIso8601($("czTime").value); } catch (e) { toast("Invalid UTC time", "warn"); }
+  viewer.camera.frustum.near = 0.5;
+  viewer.camera.percentageChanged = 0.001;
+  const moved = () => { if (posedAt && Cesium.Cartesian3.distance(posedAt, viewer.camera.positionWC) > 0.05) clearOverlay(); };
+  viewer.scene.postRender.addEventListener(moved);
+  viewer.camera.changed.addEventListener(moved);
+  $("czHint").classList.add("hidden");
+  status("");
+  ["czGotoBtn", "czPick", "czFlyRwy"].forEach(id => $(id).disabled = false);
+  showCorners();
+  await applyMode();
+  if (mode === "pick") flyToRunway(true);
+}
+
+// ---------- layout per mode ----------
+export async function setMode(m) {
+  mode = m;
+  $("cesiumStage").classList.toggle("pose-mode", m === "pose");
+  if (m === "pose") { stopPicking(); await loadPoses(); }
+  await applyMode();
+}
+
+async function applyMode() {
+  const sc = $("czScale");
+  if (mode === "pick" || !poses) {
+    sc.style.width = "100%"; sc.style.height = "100%"; sc.style.transform = "";
+    if (viewer) {
+      viewer.resolutionScale = 1.0; viewer.resize();
+      viewer.scene.screenSpaceCameraController.enableInputs = true;
+      viewer.camera.frustum.fov = Cesium.Math.toRadians(60);
+    }
+    clearOverlay();
+    return;
+  }
+  sc.style.width = poses.width + "px"; sc.style.height = poses.height + "px";
+  fitScale();
+  if (!viewer) return;
+  viewer.camera.frustum.fov = Cesium.Math.toRadians(poses.hfov_deg);   // width > height: horizontal FOV
+  viewer.resolutionScale = 1.0; viewer.resize();
+  if (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height) {
+    viewer.resolutionScale = poses.width / viewer.canvas.width; viewer.resize();
+  }
+  const ov = $("czOverlay");
+  ov.width = viewer.canvas.width; ov.height = viewer.canvas.height;
+  ov.style.width = poses.width + "px"; ov.style.height = poses.height + "px";
+  if (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height)
+    rlog(`WARNING: buffer ${viewer.canvas.width}x${viewer.canvas.height} does not match ${poses.width}x${poses.height}; labels will not line up. Set the browser zoom to 100%.`);
+  viewer.scene.screenSpaceCameraController.enableInputs = false;
+  $("btnRender").disabled = rendering; $("rSlider").disabled = false;
+  showFrame(+$("rSlider").value);
+}
+
+function fitScale() {
+  if (mode !== "pose" || !poses) return;
+  const v = $("czView"), k = Math.min(1, (v.clientWidth - 2) / poses.width, (v.clientHeight - 2) / poses.height);
+  $("czScale").style.transform = `scale(${k})`;
+}
+new ResizeObserver(() => fitScale()).observe(document.body);
+
+// ---------- run data ----------
+export async function loadPoses(force = false) {
+  if (!state.run) return;
+  if (!force && posesRun === state.run && poses) return;
+  poses = null; labels = null; posesRun = state.run;
+  try {
+    const r = await fetch(runUrl("cesium_poses.json"));
+    if (r.ok) poses = await r.json();
+  } catch (e) {}
+  try {
+    const r = await fetch(runUrl("labels_plan.csv"));
+    if (r.ok) {
+      const lines = (await r.text()).trim().split(/\r?\n/), head = lines[0].split(",");
+      labels = lines.slice(1).map(l => { const v = l.split(","); const o = {}; head.forEach((h, i) => o[h] = v[i]); return o; });
+    }
+  } catch (e) {}
+  $("renderNeedPlan").classList.toggle("hidden", !!poses);
+  if (poses) {
+    const n = poses.frames.length;
+    $("rSlider").max = n - 1; $("rTo").max = n - 1; $("rFrom").max = n - 1;
+    if (+$("rTo").value === 0 || +$("rTo").value > n - 1) $("rTo").value = n - 1;
+    if (+$("rSlider").value > n - 1) $("rSlider").value = 0;
+    setRangeFill($("rSlider"));
+    $("renderPoseInfo").textContent = `${n} frames · ${poses.width}×${poses.height} · HFOV ${poses.hfov_deg}°`;
+    $("rFrameLabel").textContent = `${+$("rSlider").value} / ${n - 1}` + labelText(+$("rSlider").value);
+  } else {
+    $("renderPoseInfo").textContent = "";
+    $("rSlider").disabled = true; $("btnRender").disabled = true;
+  }
+  updateRenderStats();
+}
+on("status", () => { if (mode === "pose" && state.status && state.status.planned_frames !== (poses ? poses.frames.length : 0)) loadPoses(true).then(applyMode); });
+
+// ---------- overlay / poses ----------
+function clearOverlay() { const ov = $("czOverlay"); ov.getContext("2d").clearRect(0, 0, ov.width, ov.height); posedAt = null; }
+
+function setPose(f) {
+  viewer.camera.setView({
+    destination: new Cesium.Cartesian3(...f.pos),
+    orientation: { direction: new Cesium.Cartesian3(...f.dir), up: new Cesium.Cartesian3(...f.up) },
+  });
+}
+
+function waitTiles(timeoutMs = 30000, stableFrames = 6) {
+  return new Promise((resolve) => {
+    const t0 = performance.now(), seq0 = allLoadedSeq; let stable = 0, lastSample = t0, lastPending = tilesPending, trend = "";
+    const tick = () => {
+      if (!viewer) return resolve(false);
+      viewer.scene.requestRender();
+      const now = performance.now();
+      const tsOk = tileset ? (tileset.tilesLoaded || (allLoadedSeq > seq0 && tilesPending === 0)) : true;
+      const ok = tsOk && (viewer.scene.globe && viewer.scene.globe.show ? viewer.scene.globe.tilesLoaded : true);
+      stable = ok ? stable + 1 : 0;
+      if (now - lastSample > 2000) {
+        trend = tilesPending < lastPending ? " ↓" : tilesPending > lastPending ? " ↑" : " =";
+        lastPending = tilesPending; lastSample = now;
+      }
+      if (tileset && !memWarned && tileset.memoryAdjustedScreenSpaceError > tileset.maximumScreenSpaceError + 0.01) {
+        memWarned = true;
+        rlog(`WARNING: tile cache full (${(tileset.totalMemoryUsageInBytes / 1024 ** 2).toFixed(0)} MB); Cesium is lowering detail. Raise SSE if loading stalls.`);
+      }
+      status(ok ? "" : `Loading tiles… ${tilesPending} pending${trend} (${((now - t0) / 1000).toFixed(0)} s)` + (tileFailures ? `, ${tileFailures} failed` : ""));
+      if (stable >= stableFrames) return resolve(true);
+      if (now - t0 > timeoutMs) {
+        rlog(`Tile loading timed out after ${(timeoutMs / 1000).toFixed(0)} s with ${tilesPending} pending. Try a higher SSE value.`);
+        return resolve(false);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function drawOverlay(i) {
+  const ov = $("czOverlay"), ctx = ov.getContext("2d");
+  ctx.clearRect(0, 0, ov.width, ov.height);
+  if (!$("rOverlay").checked) return;
+  const L = labels && labels[i];
+  ctx.lineWidth = 3;
+  if (L && L.visible_poly) {
+    const pts = L.visible_poly.split(";").map(p => p.trim().split(/\s+/).map(Number));
+    ctx.strokeStyle = "#3ddc84"; ctx.fillStyle = "rgba(61,220,132,.15)"; ctx.beginPath();
+    pts.forEach(([x, y], k) => (k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  const toWin = Cesium.SceneTransforms.worldToWindowCoordinates || Cesium.SceneTransforms.wgs84ToWindowCoordinates;
+  if (!poses || !toWin) return;
+  const sx = ov.width / viewer.canvas.clientWidth;
+  ctx.strokeStyle = "#ff4fa3"; ctx.lineWidth = 3;
+  let maxd = 0;
+  poses.runway_corners_ecef.forEach((c, k) => {
+    if (!L || L["u" + (k + 1)] === "") return;
+    const q = toWin(viewer.scene, new Cesium.Cartesian3(...c));
+    if (q) maxd = Math.max(maxd, Math.hypot(q.x * sx - +L["u" + (k + 1)], q.y * sx - +L["v" + (k + 1)]));
+  });
+  if (maxd > 2) rlog(`WARNING frame ${i}: green and pink differ by ${maxd.toFixed(1)} px`);
+  for (const c of poses.runway_corners_ecef) {
+    const P = new Cesium.Cartesian3(...c);
+    const rel = Cesium.Cartesian3.subtract(P, viewer.camera.positionWC, new Cesium.Cartesian3());
+    if (Cesium.Cartesian3.dot(rel, viewer.camera.directionWC) <= 0.5) continue;
+    const p = toWin(viewer.scene, P); if (!p) continue;
+    const x = p.x * sx, y = p.y * sx;
+    ctx.beginPath(); ctx.moveTo(x - 12, y); ctx.lineTo(x + 12, y); ctx.moveTo(x, y - 12); ctx.lineTo(x, y + 12); ctx.stroke();
+  }
+}
+
+const labelText = (i) => { const L = labels && labels[i]; return L ? ` · ${L.phase} · d=${(+L.dist_to_thr_m).toFixed(0)} m` : ""; };
+let showSeq = 0;
+async function showFrame(i) {
+  if (!poses) return;
+  $("rFrameLabel").textContent = `${i} / ${poses.frames.length - 1}` + labelText(i);
+  if (!viewer || mode !== "pose" || rendering) return;
+  const seq = ++showSeq;
+  setPose(poses.frames[i]);
+  await waitTiles(15000, 3);
+  if (seq !== showSeq || rendering) return;
+  drawOverlay(i);
+  posedAt = Cesium.Cartesian3.clone(viewer.camera.positionWC);
+}
+
+// ---------- batch render ----------
+function updateRenderStats(extra) {
+  const total = poses ? poses.frames.length : 0;
+  const saved = state.status?.frames?.cesium_frames || 0;
+  const rows = [["Planned frames", total], ["Saved frames", saved]];
+  if (extra) rows.push(...extra);
+  $("rStats").innerHTML = rows.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
+  if (!rendering) $("rBar").style.width = total ? `${(100 * saved / total).toFixed(1)}%` : "0";
+}
+on("status", () => { if (!rendering) updateRenderStats(); });
+
+async function renderAll() {
+  if (!viewer) { toast("Load the 3D source first.", "warn"); return; }
+  if (!poses) { toast("Generate the plan first.", "warn"); return; }
+  const n = poses.frames.length;
+  const a = Math.max(0, +$("rFrom").value), b = Math.min(n - 1, +$("rTo").value), s = Math.max(1, +$("rStep").value);
+  rendering = true; stopFlag = false;
+  $("btnRender").disabled = true; $("btnRenderStop").disabled = false;
+  clearOverlay();
+  let existing = new Set();
+  if ($("rSkip").checked) {
+    try { existing = new Set(await api(`runs/${encodeURIComponent(state.run)}/frames?dir=cesium_frames`)); } catch (e) {}
+  }
+  const todo = [];
+  for (let i = a; i <= b; i += s) if (!existing.has(poses.frames[i].file)) todo.push(i);
+  rlog(`Rendering ${todo.length} frames (${a}–${b}, step ${s}; ${existing.size} already saved).`);
+  const t0 = performance.now(); let done = 0, timeouts = 0;
+  for (const i of todo) {
+    if (stopFlag) break;
+    const f = poses.frames[i];
+    setPose(f);
+    if (!(await waitTiles(+$("rTimeout").value * 1000, 6))) timeouts++;
+    if (Cesium.Cartesian3.distance(viewer.camera.positionWC, new Cesium.Cartesian3(...f.pos)) > 0.01) {
+      rlog(`WARNING frame ${i}: the camera had moved; repositioning.`); setPose(f);
+    }
+    viewer.render();
+    const blob = await new Promise(r => viewer.canvas.toBlob(r, "image/png"));
+    const res = await fetch(runUrl("save/" + f.file), { method: "POST", body: blob });
+    if (!res.ok) { rlog("Error saving " + f.file); break; }
+    done++;
+    const sec = (performance.now() - t0) / 1000, per = sec / done, left = todo.length - done;
+    $("rSlider").value = i; setRangeFill($("rSlider"));
+    $("rFrameLabel").textContent = `${i} / ${n - 1}` + labelText(i);
+    $("rBar").style.width = `${(100 * done / todo.length).toFixed(1)}%`;
+    updateRenderStats([["This batch", `${done} / ${todo.length}`], ["Speed", `${per.toFixed(2)} s/frame`],
+                       ["Time left", fmtDur(left * per)], ["Timeouts", timeouts]]);
+    if (done % 25 === 0) rlog(`${done} frames (${per.toFixed(2)} s/frame), timeouts: ${timeouts}`);
+  }
+  rlog(`${stopFlag ? "Stopped" : "Done"}: ${done} frames saved, ${timeouts} with incomplete loading.`);
+  toast(`Render ${stopFlag ? "stopped" : "finished"}: ${done} frames saved.`, stopFlag ? "warn" : "ok");
+  status(""); rendering = false;
+  $("btnRender").disabled = false; $("btnRenderStop").disabled = true;
+  await refreshStatus();
+}
+const fmtDur = (s) => s < 90 ? `${s.toFixed(0)} s` : s < 5400 ? `${(s / 60).toFixed(0)} min` : `${(s / 3600).toFixed(1)} h`;
+
+// ---------- corner marking ----------
+function gotoLatLon() {
+  const [lat, lon] = $("czGoto").value.split(",").map(Number);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) { toast("Type 'lat, lon' in decimal degrees.", "warn"); return; }
+  store("goto", $("czGoto").value);
+  viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(lon, lat, 1500),
+                          orientation: { heading: 0, pitch: Cesium.Math.toRadians(-89.9), roll: 0 } });
+}
+
+function flyToRunway(instant) {
+  if (!viewer) return;
+  const sim = state.sim; if (!sim) return gotoLatLon();
+  const [lat, lon] = sim.runway.thr, L = sim.runway.length_m, hdg = sim.runway.heading_true_deg;
+  // look at the runway from behind the threshold, slightly offset
+  const center = Cesium.Cartesian3.fromDegrees(lon, lat, sim.runway.thr[2]);
+  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(center);
+  const h = Cesium.Math.toRadians(hdg), mid = new Cesium.Cartesian3(Math.sin(h) * L / 2, Math.cos(h) * L / 2, 0);
+  const target = Cesium.Matrix4.multiplyByPoint(enu, mid, new Cesium.Cartesian3());
+  const range = Math.max(L * 1.3, 800);
+  viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, L / 2), {
+    offset: new Cesium.HeadingPitchRange(h, Cesium.Math.toRadians(-50), range), duration: instant ? 0 : 1.5,
+  });
+}
+
+function showCorners() {
+  if (!viewer) return;
+  cornerEntities.forEach(e => viewer.entities.remove(e)); cornerEntities = [];
+  const pts = picking ? picked : (state.config?.runway?.corners_llh || []);
+  if (!pts || !pts.length) return;
+  const cart = pts.map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], p[2]));
+  cart.forEach((c, i) => cornerEntities.push(viewer.entities.add({
+    position: c, point: { pixelSize: 10, color: Cesium.Color.fromCssColorString("#fbbf24"), outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Infinity },
+    label: { text: `${i + 1}`, font: "600 14px sans-serif", pixelOffset: new Cesium.Cartesian2(12, -12), fillColor: Cesium.Color.WHITE,
+             outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, disableDepthTestDistance: Infinity },
+  })));
+  if (cart.length >= 2) cornerEntities.push(viewer.entities.add({
+    polyline: { positions: cart.length === 4 ? [...cart, cart[0]] : cart, width: 2, clampToGround: false,
+                material: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.9), depthFailMaterial: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.5) },
+  }));
+}
+
+function pickHint() {
+  $("czPickHint").textContent = picking
+    ? (picked.length < 4 ? `Click corner ${picked.length + 1}: ${CORNER_NAMES[picked.length]}` : "4 corners marked ✓")
+    : "";
+  $("czUndo").disabled = !picking || !picked.length;
+}
+
+function togglePick() {
+  if (picking) return stopPicking();
+  picking = true; picked = [];
+  $("czPick").textContent = "Stop marking"; $("czPick").classList.add("on");
+  showCorners(); pickHint();
+  pickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+  pickHandler.setInputAction((ev) => {
+    if (picked.length >= 4) { toast("4 corners already marked. Use Undo to fix one.", "warn"); return; }
+    const p = viewer.scene.pickPosition(ev.position);
+    if (!Cesium.defined(p)) { toast("Could not read the surface there; zoom in closer.", "warn"); return; }
+    const c = Cesium.Cartographic.fromCartesian(p);
+    picked.push([+Cesium.Math.toDegrees(c.latitude).toFixed(8), +Cesium.Math.toDegrees(c.longitude).toFixed(8), +c.height.toFixed(3)]);
+    showCorners(); pickHint();
+    if (picked.length === 4) {
+      setConfig("runway.corners_llh", picked.map(p => [...p]));
+      toast("Runway corners saved to the config.", "ok");
+      stopPicking();
+    }
+  }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+}
+
+function stopPicking() {
+  picking = false;
+  if (pickHandler) { pickHandler.destroy(); pickHandler = null; }
+  $("czPick").textContent = "Mark corners"; $("czPick").classList.remove("on");
+  pickHint(); showCorners();
+}
+
+export function initCesium() {
+  $("czSource").value = recall("src") || "ion-google";
+  $("czKey").value = recall("key_" + $("czSource").value) || "";
+  $("czSse").value = recall("sse") || 16;
+  $("czTime").value = recall("time") || $("czTime").value;
+  $("czGoto").value = recall("goto") || $("czGoto").value;
+  $("czSource").addEventListener("change", () => { $("czKey").value = recall("key_" + $("czSource").value) || ""; });
+  $("czLoad").onclick = initViewer;
+  $("czGotoBtn").onclick = gotoLatLon;
+  $("czFlyRwy").onclick = () => flyToRunway(false);
+  $("czPick").onclick = togglePick;
+  $("czUndo").onclick = () => { picked.pop(); showCorners(); pickHint(); };
+  $("btnRender").onclick = renderAll;
+  $("btnRenderStop").onclick = () => { stopFlag = true; };
+  $("rSlider").addEventListener("input", (e) => { setRangeFill(e.target); showFrame(+e.target.value); });
+  $("rOverlay").onchange = () => showFrame(+$("rSlider").value);
+  on("config", () => { if (!picking) showCorners(); });
+  on("run", () => { poses = null; posesRun = null; if (mode === "pose") setMode("pose"); });
+}
+
+export const cesiumReady = () => !!viewer;

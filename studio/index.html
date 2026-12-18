@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approach Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 26 L28 6' stroke='%2338bdf8' stroke-width='3' stroke-linecap='round'/%3E%3Crect x='14' y='22' width='16' height='5' rx='1' fill='%2394a3b8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<aside id="nav">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 25 L27 8" class="b-path"/><rect x="15" y="22" width="15" height="5" rx="1.2" class="b-rwy"/><circle cx="27" cy="8" r="2.4" class="b-dot"/></svg>
+    <div><div class="brand-name">Approach Studio</div><div class="brand-sub">landing-video-generator</div></div>
+  </div>
+
+  <button id="runSwitch" class="run-switch" title="Change run">
+    <span class="run-label">Run</span>
+    <span id="runName" class="run-name">No run selected</span>
+    <svg viewBox="0 0 16 16" class="chev"><path d="M5 6l3 3 3-3"/></svg>
+  </button>
+
+  <ol id="steps">
+    <li data-step="run"><span class="dot">1</span><div><b>Run</b><small id="st-run">Create or open</small></div></li>
+    <li data-step="runway"><span class="dot">2</span><div><b>Runway</b><small id="st-runway">Corners or manual</small></div></li>
+    <li data-step="trajectory"><span class="dot">3</span><div><b>Trajectory</b><small id="st-trajectory">Path and deviations</small></div></li>
+    <li data-step="camera"><span class="dot">4</span><div><b>Camera</b><small id="st-camera">FOV and image size</small></div></li>
+    <li data-step="plan"><span class="dot">5</span><div><b>Plan &amp; preview</b><small id="st-plan">Labels and poses</small></div></li>
+    <li data-step="render"><span class="dot">6</span><div><b>Render</b><small id="st-render">CesiumJS frames</small></div></li>
+    <li data-step="output"><span class="dot">7</span><div><b>Overlay &amp; video</b><small id="st-output">Check and encode</small></div></li>
+  </ol>
+
+  <div class="nav-foot">
+    <div id="saveState" class="save-state"><span class="pulse"></span><span>Ready</span></div>
+    <div class="row gap-s">
+      <button id="btnUndo" class="icon-btn" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 16 16"><path d="M6 4L2.5 7.5 6 11M3 7.5h6.5a3.5 3.5 0 010 7H8"/></svg></button>
+      <button id="btnRedo" class="icon-btn" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 16 16"><path d="M10 4l3.5 3.5L10 11M13 7.5H6.5a3.5 3.5 0 000 7H8"/></svg></button>
+      <button id="btnConsole" class="icon-btn" title="Show console"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11zM5 7l2 1.5L5 10M8.5 10.5h3"/></svg></button>
+    </div>
+  </div>
+</aside>
+
+<main>
+  <header id="topbar">
+    <div>
+      <h1 id="stepTitle">Run</h1>
+      <p id="stepSub" class="muted"></p>
+    </div>
+    <div id="topActions" class="row gap-s"></div>
+  </header>
+
+  <div id="content">
+    <!-- 1. RUN -->
+    <section class="step" data-step="run">
+      <div class="run-layout">
+        <div class="card new-run">
+          <h3>New run</h3>
+          <p class="muted">A run is a folder in <code>runs/</code> holding its config, labels, frames and videos.</p>
+          <label class="field"><span>Name</span><input id="newRunName" type="text" placeholder="e.g. lemd_32l_01" spellcheck="false"></label>
+          <label class="field"><span>Start from</span><select id="newRunBase"></select></label>
+          <button id="btnCreateRun" class="btn primary wide">Create run</button>
+          <div class="sep"></div>
+          <h3>Configs</h3>
+          <p class="muted">Load a saved config into the current run, or save the current one for later.</p>
+          <div class="row gap-s"><select id="cfgList" class="grow"></select><button id="btnLoadCfg" class="btn">Load</button></div>
+          <div class="row gap-s mt-s"><input id="cfgSaveName" type="text" class="grow" placeholder="config name" spellcheck="false"><button id="btnSaveCfg" class="btn">Save as</button></div>
+        </div>
+        <div class="runs-wrap">
+          <div class="row between"><h3>Runs</h3><button id="btnRefreshRuns" class="btn ghost small">Refresh</button></div>
+          <div id="runGrid" class="run-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. RUNWAY -->
+    <section class="step split" data-step="runway">
+      <div class="params" id="runwayParams"></div>
+      <div class="viz">
+        <div class="tabs" id="runwayTabs">
+          <button data-tab="schematic" class="active">Schematic</button>
+          <button data-tab="map">3D map (Cesium)</button>
+        </div>
+        <div class="tab-body" data-tab="schematic"><div class="card fill"><canvas id="rwyCanvas"></canvas></div></div>
+        <div class="tab-body hidden cesium-slot" data-tab="map" id="slotRunwayMap"></div>
+      </div>
+    </section>
+
+    <!-- 3. TRAJECTORY -->
+    <section class="step split" data-step="trajectory">
+      <div class="params" id="trajParams"></div>
+      <div class="viz traj-slot" id="slotTraj"></div>
+    </section>
+
+    <!-- 4. CAMERA -->
+    <section class="step split" data-step="camera">
+      <div class="params" id="camParams"></div>
+      <div class="viz traj-slot" id="slotCam"></div>
+    </section>
+
+    <!-- 5. PLAN -->
+    <section class="step split" data-step="plan">
+      <div class="params" id="planParams">
+        <div class="group">
+          <h4>Generate the plan</h4>
+          <p class="muted">Writes <code>labels_plan.csv</code>, <code>meta.json</code> and <code>cesium_poses.json</code> in the run folder,
+            and optionally a schematic <code>preview.mp4</code>.</p>
+          <label class="check"><input id="optPreview" type="checkbox" checked> Schematic preview video</label>
+          <div id="planStale" class="notice warn hidden">The config changed after the last plan. Generate it again before rendering.</div>
+          <button id="btnPlan" class="btn primary wide">Generate plan</button>
+          <div class="cmd" data-cmd="plan"></div>
+        </div>
+        <div class="group">
+          <h4>Last plan</h4>
+          <div id="planInfo" class="kv"></div>
+        </div>
+      </div>
+      <div class="viz plan-viz">
+        <div class="card video-card">
+          <video id="previewVideo" controls muted playsinline></video>
+          <div id="previewEmpty" class="empty">No preview yet. Press <b>Generate plan</b>.</div>
+        </div>
+        <div class="card table-card">
+          <div class="row between table-head"><h4>labels_plan.csv</h4><span id="labelsCount" class="muted"></span></div>
+          <div id="labelsTable" class="vtable"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. RENDER -->
+    <section class="step split" data-step="render">
+      <div class="params" id="renderParams">
+        <div class="group">
+          <h4>Check the poses</h4>
+          <div id="renderNeedPlan" class="notice warn hidden">Generate the plan first (step 5).</div>
+          <div class="muted" id="renderPoseInfo"></div>
+          <label class="field"><span>Frame <b id="rFrameLabel" class="mono">-</b></span>
+            <input id="rSlider" type="range" min="0" max="0" value="0" disabled></label>
+          <label class="check"><input id="rOverlay" type="checkbox" checked> Show check overlay</label>
+          <p class="muted small"><span class="sw label"></span> runway from the labels &nbsp; <span class="sw cesium"></span> corners according to Cesium.
+            They must match each other and the real runway. Never drawn in rendered frames.</p>
+        </div>
+        <div class="group">
+          <h4>Batch render</h4>
+          <div class="grid3">
+            <label class="field"><span>From</span><input id="rFrom" type="number" value="0" min="0"></label>
+            <label class="field"><span>To</span><input id="rTo" type="number" value="0" min="0"></label>
+            <label class="field"><span>Step</span><input id="rStep" type="number" value="1" min="1"></label>
+          </div>
+          <label class="check"><input id="rSkip" type="checkbox" checked> Skip frames already saved</label>
+          <label class="field"><span>Max wait per frame (s)</span><input id="rTimeout" type="number" value="60" min="5" step="5"></label>
+          <div class="row gap-s">
+            <button id="btnRender" class="btn primary grow" disabled>Render</button>
+            <button id="btnRenderStop" class="btn danger" disabled>Stop</button>
+          </div>
+          <div class="progress mt-s"><div id="rBar"></div></div>
+          <div id="rStats" class="kv mt-s"></div>
+          <p class="muted small">Keep this tab in the foreground while rendering. Pressing Render again resumes.</p>
+        </div>
+        <div class="group">
+          <h4>Render log</h4>
+          <div id="rLog" class="mini-log"></div>
+        </div>
+      </div>
+      <div class="viz cesium-slot" id="slotRender"></div>
+    </section>
+
+    <!-- 7. OUTPUT -->
+    <section class="step split" data-step="output">
+      <div class="params" id="outParams">
+        <div class="group">
+          <h4>Source</h4>
+          <label class="field"><span>Frames folder</span><select id="oFrames"></select></label>
+          <label class="field"><span>Labels</span><select id="oLabels">
+            <option value="labels_plan.csv">labels_plan.csv (CesiumJS)</option>
+            <option value="labels.csv">labels.csv (MSFS capture)</option></select></label>
+        </div>
+        <div class="group">
+          <h4>Commands</h4>
+          <div class="cmd-step"><button id="btnOverlay" class="btn wide">1 · Draw overlay</button><div class="cmd" data-cmd="overlay"></div></div>
+          <div class="cmd-step"><button id="btnVideo" class="btn wide">2 · Build video</button><div class="cmd" data-cmd="video"></div></div>
+          <div class="cmd-step"><button id="btnVideoOv" class="btn wide">3 · Build overlay video</button><div class="cmd" data-cmd="videoOv"></div></div>
+          <button id="btnAllOut" class="btn primary wide mt-s">Run all three</button>
+        </div>
+        <div class="group">
+          <h4>Videos in this run</h4>
+          <div id="videoList" class="file-list"></div>
+        </div>
+      </div>
+      <div class="viz out-viz">
+        <div class="card frame-browser">
+          <div class="row between">
+            <div class="seg" id="oView"><button data-v="raw" class="active">Rendered</button><button data-v="overlay">Overlay</button><button data-v="split">Side by side</button></div>
+            <span id="oFrameLabel" class="mono muted"></span>
+          </div>
+          <div id="oImages" class="o-images"><div class="empty">No frames in this folder yet.</div></div>
+          <input id="oSlider" type="range" min="0" max="0" value="0">
+        </div>
+        <div class="card">
+          <div class="row between"><h4>Video</h4><select id="oVideoSel" class="small-sel"></select></div>
+          <video id="outVideo" controls muted playsinline></video>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- job console -->
+  <div id="console" class="collapsed">
+    <div class="console-head">
+      <button id="consoleToggle" class="console-title"><span id="jobPill" class="pill">idle</span><span id="jobTitle">No job yet</span></button>
+      <div class="progress grow"><div id="jobBar"></div></div>
+      <span id="jobProg" class="mono muted small"></span>
+      <button id="jobCopy" class="btn ghost small" title="Copy the command">Copy command</button>
+      <button id="jobCancel" class="btn ghost small danger-text" disabled>Cancel</button>
+      <button id="consoleClose" class="icon-btn" title="Hide"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></button>
+    </div>
+    <pre id="jobLog"></pre>
+  </div>
+</main>
+
+<!-- shared visualization blocks, moved into the active step -->
+<div id="parking" hidden>
+  <div id="trajViz" class="traj-viz">
+    <div class="tv-main">
+      <div class="card chart-card"><div class="chart-head"><h4>Side profile</h4><span class="muted small">height above runway vs distance to threshold · drag the handles</span></div><canvas id="cvProfile"></canvas></div>
+      <div class="card chart-card"><div class="chart-head"><h4>Top view</h4><span id="planScale" class="muted small"></span></div><canvas id="cvPlan"></canvas></div>
+      <div class="card chart-card grow"><div class="chart-head"><h4>Attitude &amp; speed</h4><span class="legend"><i class="ph approach"></i>approach <i class="ph flare"></i>flare <i class="ph rollout"></i>rollout</span></div><canvas id="cvAtt"></canvas></div>
+    </div>
+    <div class="tv-side">
+      <div class="card cam-card"><div class="chart-head"><h4>Camera view</h4><span id="camInfo" class="muted small"></span></div><canvas id="cvCam"></canvas><div id="camReadout" class="readout"></div></div>
+      <div class="card"><h4>Summary</h4><div id="simSummary" class="chips"></div><div id="simWarnings"></div></div>
+    </div>
+    <div class="scrubber card">
+      <button id="btnPlay" class="icon-btn play" title="Play (Space)"><svg viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z" class="fillp"/></svg></button>
+      <input id="scrub" type="range" min="0" max="0" value="0">
+      <span id="scrubLabel" class="mono small"></span>
+      <select id="playSpeed" class="small-sel"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    </div>
+  </div>
+
+  <div id="cesiumStage" class="cesium-stage">
+    <div class="cz-bar">
+      <select id="czSource" title="3D data source">
+        <option value="ion-google">Cesium ion · Google Photorealistic 3D Tiles</option>
+        <option value="ion-terrain">Cesium ion · World Terrain + Bing imagery</option>
+        <option value="google">Google Map Tiles API (own key)</option>
+      </select>
+      <input id="czKey" type="password" placeholder="Cesium ion token / Google API key" autocomplete="off">
+      <label class="inline" title="Screen space error: lower = sharper but many more tiles">SSE <input id="czSse" type="number" value="16" min="1" max="32" step="1"></label>
+      <label class="inline" title="UTC time (lighting)">UTC <input id="czTime" type="text" value="2026-06-15T10:00:00Z"></label>
+      <button id="czLoad" class="btn primary small">Load</button>
+    </div>
+    <div class="cz-tools" id="czPickTools">
+      <input id="czGoto" type="text" value="40.4719, -3.5626" title="lat, lon">
+      <button id="czGotoBtn" class="btn small" disabled>Go</button>
+      <button id="czFlyRwy" class="btn small" disabled>Fly to runway</button>
+      <span class="grow"></span>
+      <button id="czPick" class="btn small accent" disabled>Mark corners</button>
+      <button id="czUndo" class="btn small" disabled>Undo</button>
+      <span id="czPickHint" class="muted small"></span>
+    </div>
+    <div class="cz-view" id="czView">
+      <div class="cz-scale" id="czScale">
+        <div id="czCesium"></div>
+        <canvas id="czOverlay"></canvas>
+      </div>
+      <div id="czHint" class="cz-hint">
+        <div class="cz-hint-box">
+          <h3>3D map</h3>
+          <p>Choose a source, paste your token and press <b>Load</b>.</p>
+          <p class="muted small">Get a free token at ion.cesium.com → Access Tokens. It is stored only in this browser.</p>
+        </div>
+      </div>
+      <div id="czStatus" class="cz-status"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

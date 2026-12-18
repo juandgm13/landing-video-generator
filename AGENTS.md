@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 ## Language rules
 - **Everything in English**: commit messages, PR titles/descriptions, UI text in
-  `cesium_render.html` (labels, buttons, hints, log/status messages), CLI output and
+  `cesium_render.html` and `studio/` (labels, buttons, hints, log/status messages), CLI output and
   `--help` text, code comments, docstrings, identifiers and documentation.
 - Values written to output data (`labels_plan.csv`, `meta.json`, `cesium_poses.json`)
   are English too (e.g. phases `approach` / `flare` / `rollout`).
@@ -19,14 +19,17 @@ from exactly the planned camera pose, so the labels match the rendered images.
 | File | Role |
 |------|------|
 | `approach_gen.py` | CLI. Modes: `plan` (trajectory + labels + `cesium_poses.json`), `overlay`, `video`, and MSFS-only `read` / `capture` (SimConnect, Windows). Holds the default `CONFIG`. |
-| `serve_capture.py` | Local HTTP server: serves `cesium_render.html`, exposes the run folder under `/run/`, saves POSTed frames to `<run>/cesium_frames/`. |
+| `studio.py` | Approach Studio server (stdlib only): serves `studio/`, a JSON API (`/api/defaults`, `/api/simulate`, `/api/runs`, `/api/configs`, `/api/jobs` with SSE log), run files under `/runs/<run>/` (with HTTP Range) and saves POSTed frames. Jobs run `approach_gen.py` as a subprocess with the same CLI arguments. |
+| `studio/` | Studio web UI: `index.html`, `studio.css` and ES modules in `js/` (no build step): `core.js` (API, state, undo, autosave), `forms.js` (parameter schema), `charts.js` + `trajectory.js` (profile, top view, attitude, camera view), `cesium.js` (corner marking and batch render), `app.js` (steps, runs, jobs). |
+| `configs/` | Configs saved from the studio (same keys as `CONFIG`). |
+| `serve_capture.py` | Classic flow. Local HTTP server: serves `cesium_render.html`, exposes the run folder under `/run/`, saves POSTed frames to `<run>/cesium_frames/`. |
 | `cesium_render.html` | Browser UI: load 3D source, mark runway corners, preview poses with check overlay, batch render. |
 | `cesium_test.json` | Example config that overrides keys of `CONFIG`. |
 | `README.md` | User workflow, ground-truth description and troubleshooting. |
 | `activate_venv.bat` | Creates/repairs `.venv/` and opens a PowerShell with it activated. Use it to run everything. |
 | `python-embedded/` | Portable Python interpreter the venv is built from. |
 
-Pipeline: mark corners (`serve_capture.py` + page) → `approach_gen.py plan` →
+Pipeline (also driven step by step from `studio.py`): mark corners (`serve_capture.py` + page) → `approach_gen.py plan` →
 render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
 
 ## Conventions to preserve
@@ -37,7 +40,12 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
   (`write_cesium_poses`) must use the same rotation; if you change one, change both and
   check that the green (labels) and pink (Cesium) overlays still match in the page.
 - If you change the columns of `labels_plan.csv` (`LABEL_FIELDS`) or the `meta.json`
-  structure, update `README.md` and the CSV parsing in `cesium_render.html`.
+  structure, update `README.md` and the CSV parsing in `cesium_render.html`, `studio/js/cesium.js` and
+  `studio/js/app.js` (labels table).
+- `approach_gen.simulate()` feeds the studio charts and must stay side-effect free (no files written).
+  Keep the CLI arguments in `studio.py` (`start_job`) and `studio/js/app.js` (`cmdFor`) in step with `main()`.
+- `progress k/n what` lines printed by `approach_gen.py` (only with `APPROACH_GEN_PROGRESS=1`, set by
+  `studio.py`) are parsed by the studio for progress bars.
 - Python 3.9+, dependencies limited to `numpy` and `opencv-python` (plus optional `mss`,
   `SimConnect` for MSFS). Keep imports of optional libraries inside the functions that need them.
 
@@ -55,7 +63,7 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
 ## Checks before committing
 Run these from the session opened by `activate_venv.bat`:
 ```bash
-python -m py_compile approach_gen.py serve_capture.py
+python -m py_compile approach_gen.py serve_capture.py studio.py
 python approach_gen.py --help
 python approach_gen.py plan --config cesium_test.json --out runs/check --preview
 ```

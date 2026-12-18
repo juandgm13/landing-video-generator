@@ -32,6 +32,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -216,9 +217,16 @@ def normalize_corners(c):
     return [point(p, k + 1) for k, p in enumerate(c)]
 
 
-def derive_runway_from_corners(rw):
+def _warn(warnings, msg):
+    print(f"[warning] {msg}")
+    if warnings is not None:
+        warnings.append(msg)
+
+
+def derive_runway_from_corners(rw, warnings=None):
     """If 4 corners are given (threshold-left, threshold-right, far-right, far-left), derives from them
-    the threshold center, heading, length, width and elevation difference."""
+    the threshold center, heading, length, width and elevation difference.
+    Warnings are printed and, if a list is given, appended to it."""
     c = rw.get("corners_llh")
     if not c:
         return rw
@@ -238,10 +246,10 @@ def derive_runway_from_corners(rw):
           f"{rw['length_m']:.0f} x {rw['width_m']:.0f} m, elevation diff {d[2]:+.1f} m")
     _, right, _ = runway_axes(rw["heading_true_deg"])
     if (e[1] - e[0]) @ right < 0:
-        print("[warning] Corners 1 and 2 look swapped (left/right). "
-              "Correct order, looking in the landing direction: threshold-left, threshold-right, far-right, far-left.")
+        _warn(warnings, "Corners 1 and 2 look swapped (left/right). Correct order, looking in the landing "
+                        "direction: threshold-left, threshold-right, far-right, far-left.")
     if rw["length_m"] < 300 or rw["width_m"] > 150 or rw["width_m"] < 10:
-        print("[warning] The dimensions do not look like a runway: check the corner order.")
+        _warn(warnings, "The dimensions do not look like a runway: check the corner order.")
     return rw
 
 
@@ -401,11 +409,13 @@ def make_trajectory(cfg, frame):
     v0, v1 = tr["ground_speed_mps"], tr["rollout_end_speed_mps"]
 
     # Integrate the position along the centerline with each phase's speed
-    xs = [x0]
+    xs, vs = [x0], []
     while xs[-1] < x_end:
         x = xs[-1]
         v = v0 if x < x_td else v0 + (v1 - v0) * min((x - x_td) / max(tr["rollout_m"], 1e-6), 1.0)
+        vs.append(v)
         xs.append(min(x + v * dt, x_end))
+    vs.append(vs[-1] if vs else v0)
     x = np.array(xs)
     t = np.arange(len(x)) * dt
 
@@ -436,6 +446,7 @@ def make_trajectory(cfg, frame):
             "i": len(rows), "t": float(t[i]), "lat": lat, "lon": lon, "alt_m": alt,
             "hdg": (rw["heading_true_deg"] + crab[i]) % 360,
             "pitch": float(pitch[i]), "roll": float(roll[i]),
+            "x": float(x[i]), "v": float(vs[i]),   # helpers for the studio; not written to the CSV
         })
     return rows
 
@@ -508,6 +519,109 @@ def write_meta(out, cfg, frame, corners, K, w, h):
         "config": cfg,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# =============================================================================
+# Simulation summary (used by studio.py to draw the trajectory; writes nothing)
+# =============================================================================
+def _image_point(d_ned, R_wc, K):
+    """Pixel of a direction (vanishing point) or None if it is behind the camera."""
+    c = (np.asarray(d_ned, float) @ R_wc)[[1, 2, 0]]
+    if c[2] <= 1e-6:
+        return None
+    return [round(float(K[0, 0] * c[0] / c[2] + K[0, 2]), 1), round(float(K[1, 1] * c[1] / c[2] + K[1, 2]), 1)]
+
+
+def _horizon(hdg, R_wc, K):
+    """Two points of the horizon line and one point on the sky side, in pixels."""
+    def d(az, el=0.0):
+        a, e = math.radians(az), math.radians(el)
+        return [math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), -math.sin(e)]   # NED
+    pts = [q for q in (_image_point(d(hdg + da), R_wc, K) for da in (-60, -30, 0, 30, 60)) if q]
+    if len(pts) < 2:
+        return None
+    sky = _image_point(d(hdg, 10.0), R_wc, K)
+    return {"p1": pts[0], "p2": pts[-1], "sky": sky}
+
+
+def simulate(cfg, max_points=900):
+    """Plans the trajectory and labels in memory and returns a JSON-friendly summary:
+    sampled frames (pose, phase, projected corners), the noise-free profile, key points and
+    the runway outline in runway coordinates (x along the centerline, y to the right)."""
+    cfg = json.loads(json.dumps(cfg))
+    warnings = []
+    rw = derive_runway_from_corners(cfg["runway"], warnings)
+    tr, cam = cfg["trajectory"], cfg["camera"]
+    frame = LocalFrame(rw["thr_lat"], rw["thr_lon"], rw["thr_alt_m"])
+    corners = runway_corners_enu(rw, frame)
+    traj = make_trajectory(cfg, frame)
+    w, h = cam["plan_width"], cam["plan_height"]
+    K = intrinsics(w, h, cam["hfov_deg"])
+    tg, x_f, x_td = flight_profile(cfg)
+    x0 = -tr["start_dist_m"]
+    x_end = x_td + max(tr["rollout_m"], 0.0)
+    fwd, right, _ = runway_axes(rw["heading_true_deg"])
+
+    if x_f <= x0:
+        warnings.append("The flare starts before the start point: increase start_dist_m "
+                        "or lower flare_height_m.")
+    if tr["flare_float_m"] <= 0:
+        warnings.append("flare_float_m should be positive (touchdown after the aim point).")
+
+    n = len(traj)
+    step = max(1, math.ceil(n / max_points))
+    idx = list(range(0, n, step))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    samples, visible = [], 0
+    for i in idx:
+        p = traj[i]
+        lab = make_label(p, "", cfg, frame, corners, K, w, h)
+        ac = frame.to_enu(p["lat"], p["lon"], p["alt_m"])
+        _, R_wc = camera_pose(ac, p["hdg"], p["pitch"], p["roll"], cam)
+        visible += lab["all_corners_visible"]
+        samples.append({
+            "i": p["i"], "t": round(p["t"], 3), "x": round(p["x"], 2), "v": round(p["v"], 2),
+            "y": lab["lateral_dev_m"], "h": lab["height_above_rwy_m"], "alt": lab["alt_msl_m"],
+            "hdg": lab["hdg_true_deg"], "pitch": lab["pitch_deg"], "roll": lab["roll_deg"],
+            "crab": round((p["hdg"] - rw["heading_true_deg"] + 180) % 360 - 180, 4),
+            "phase": lab["phase"], "glide_dev": lab["glide_dev_m"],
+            "uv": [[lab[f"u{k}"], lab[f"v{k}"]] if lab[f"u{k}"] != "" else None for k in range(1, 5)],
+            "poly": [[float(a) for a in q.split()] for q in lab["visible_poly"].split(";")]
+                    if lab["visible_poly"] else [],
+            "horizon": _horizon(p["hdg"], R_wc, K),
+        })
+
+    xg = np.linspace(x0, x_end, 400)
+    taper = _smoothstep((x_td - xg) / (x_td - x0))
+    phases = {}
+    for ph in ("approach", "flare", "rollout"):
+        ts = [s_["t"] for s_ in samples if s_["phase"] == ph]
+        phases[ph] = round(max(ts) - min(ts), 2) if ts else 0.0
+    fps = tr["fps"] / tr["frame_step"]
+    return {
+        "samples": samples,
+        "profile": {
+            "x": [round(float(v), 2) for v in xg],
+            "h": [round(float(v), 3) for v in height_profile(xg, cfg)],
+            "v_env": [round(float(v), 3) for v in tr["vertical_dev_m"] * taper],
+            "l_env": [round(float(v), 3) for v in tr["lateral_dev_m"] * taper],
+        },
+        "keys": {"start": x0, "flare": round(x_f, 2), "aim": tr["aim_point_m"], "touchdown": round(x_td, 2),
+                 "end": round(x_end, 2), "eye": tr["eye_height_m"], "glide_slope_deg": tr["glide_slope_deg"]},
+        "runway": {
+            "name": rw.get("name", ""), "heading_true_deg": round(rw["heading_true_deg"], 3),
+            "length_m": round(rw["length_m"], 2), "width_m": round(rw["width_m"], 2),
+            "far_end_delta_alt_m": round(rw["far_end_delta_alt_m"], 3),
+            "thr": [rw["thr_lat"], rw["thr_lon"], rw["thr_alt_m"]],
+            "from_corners": bool(rw.get("corners_llh")),
+            "corners_xy": [[round(float(c @ fwd), 2), round(float(c @ right), 2)] for c in corners],
+        },
+        "image": {"width": w, "height": h, "hfov_deg": cam["hfov_deg"]},
+        "summary": {"frames": n, "duration_s": round(n / fps, 2), "fps": fps,
+                    "visible_pct": round(100.0 * visible / len(samples), 1), "phases_s": phases},
+        "warnings": warnings,
+    }
 
 
 # =============================================================================
@@ -628,10 +742,11 @@ def mode_plan(cfg, args):
         if pdir.exists():
             shutil.rmtree(pdir)
         pdir.mkdir()
-        for r in labels:
+        for k, r in enumerate(labels):
             img = np.full((h, w, 3), (60, 45, 30), np.uint8)
             _draw(img, r)
             cv2.imwrite(str(pdir / r["file"]), img)
+            _progress(k + 1, len(labels), "preview")
         _encode(pdir, out / "preview.mp4", cfg["trajectory"]["fps"] // cfg["trajectory"]["frame_step"])
 
 
@@ -747,7 +862,8 @@ def mode_overlay(cfg, args):
     with open(out / args.labels, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     n = 0
-    for r in rows:
+    for k, r in enumerate(rows):
+        _progress(k + 1, len(rows), "overlay")
         fp = out / args.frames / r["file"]
         img = cv2.imread(str(fp)) if fp.exists() else None
         if img is None:
@@ -758,12 +874,21 @@ def mode_overlay(cfg, args):
     print(f"{n} frames with overlay -> {odir}")
 
 
+def _progress(k, n, what):
+    """Machine-readable progress line for studio.py (only when APPROACH_GEN_PROGRESS=1);
+    printed about 100 times per task."""
+    if os.environ.get("APPROACH_GEN_PROGRESS") != "1":
+        return
+    if k == n or k % max(1, n // 100) == 0:
+        print(f"progress {k}/{n} {what}", flush=True)
+
+
 def _encode(src_dir, dst, fps):
     files = sorted(src_dir.glob("frame_*.png"))
     if not files:
         sys.exit(f"No frames in {src_dir}")
     if shutil.which("ffmpeg"):
-        subprocess.run(["ffmpeg", "-y", "-framerate", str(fps), "-pattern_type", "sequence",
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y", "-framerate", str(fps), "-pattern_type", "sequence",
                         "-start_number", files[0].stem.split("_")[1].lstrip("0") or "0",
                         "-i", str(src_dir / "frame_%05d.png"),
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
@@ -773,8 +898,9 @@ def _encode(src_dir, dst, fps):
         first = cv2.imread(str(files[0]))
         h, w = first.shape[:2]
         vw = cv2.VideoWriter(str(dst), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-        for p in files:
+        for k, p in enumerate(files):
             vw.write(cv2.imread(str(p)))
+            _progress(k + 1, len(files), "encode")
         vw.release()
     print(f"Video -> {dst}")
 
@@ -795,6 +921,18 @@ def _merge(base, over):
             base[k] = v
 
 
+def load_config(path=None, seed=None, override=None):
+    """Default CONFIG merged with a JSON file and/or a dict of overrides (same keys)."""
+    cfg = json.loads(json.dumps(CONFIG))
+    if path:
+        _merge(cfg, json.loads(Path(path).read_text(encoding="utf-8")))
+    if override:
+        _merge(cfg, json.loads(json.dumps(override)))
+    if seed is not None:
+        cfg["trajectory"]["seed"] = seed
+    return cfg
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["read", "plan", "capture", "overlay", "video"])
@@ -810,11 +948,7 @@ def main():
                     help="(overlay) labels file: labels.csv (MSFS) or labels_plan.csv (CesiumJS)")
     args = ap.parse_args()
 
-    cfg = json.loads(json.dumps(CONFIG))
-    if args.config:
-        _merge(cfg, json.loads(Path(args.config).read_text(encoding="utf-8")))
-    if args.seed is not None:
-        cfg["trajectory"]["seed"] = args.seed
+    cfg = load_config(args.config, args.seed)
 
     {"read": mode_read, "plan": mode_plan, "capture": mode_capture,
      "overlay": mode_overlay, "video": mode_video}[args.mode](cfg, args)
