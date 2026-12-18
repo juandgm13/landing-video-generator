@@ -1,5 +1,5 @@
 // Parameter schema and generated forms bound to state.config.
-import { $, el, state, on, getPath, setConfig, patchConfig, setRangeFill, clamp } from "./core.js";
+import { $, el, state, on, api, toast, getPath, setConfig, patchConfig, setRangeFill, clamp } from "./core.js";
 
 const KT = 1.943844, NM = 1852;
 
@@ -82,6 +82,33 @@ export const CAMERA = [
     { k: "camera.plan_height", type: "int", label: "Height", unit: "px", min: 90, max: 4320, step: 2 },
   ] },
 ];
+export const SCENE = [
+  { title: "Time of day", time: true, fields: [
+    { k: "scene.time_utc", type: "datetime", label: "Date & time (UTC)",
+      help: "Render time at the first frame. Sets the sun position: day, golden hour, twilight, dusk or night." },
+  ] },
+  { title: "Lighting", fields: [
+    { k: "scene.lights", type: "choice", label: "Runway lights",
+      options: [["auto", "Auto (sun low)"], ["on", "Always on"], ["off", "Off"]],
+      help: "Auto turns the airport lights on when the sun is below about 1°." },
+    { k: "scene.approach_lights", type: "choice", label: "Approach lights",
+      options: [["full", "Full + touchdown zone"], ["simple", "Simple"], ["none", "None"]] },
+    { k: "scene.papi", type: "bool", label: "PAPI", help: "4 units on the left at the aim point; white above each unit's angle, red below." },
+    { k: "scene.light_intensity", label: "Light intensity", unit: "×", min: 0.2, max: 3, step: 0.1 },
+    { k: "scene.night_exposure", label: "Night scenery brightness", min: 0.02, max: 0.6, step: 0.01,
+      help: "How bright the 3D scenery stays at night (1 = daylight)." },
+  ] },
+];
+
+const CONDITION_LABEL = { day: "Day", golden: "Golden hour", twilight: "Twilight", dusk: "Dusk", night: "Night" };
+export function sunSummary(sc) {
+  if (!sc) return "";
+  return `<span class="cond ${sc.light_condition}">${CONDITION_LABEL[sc.light_condition]}</span>
+    <span>sun <b>${sc.sun_elevation_deg.toFixed(1)}°</b> · az ${sc.sun_azimuth_deg.toFixed(0)}°</span>
+    <span>solar time <b>${sc.local_solar_time}</b></span>
+    <span>lights <b>${sc.lights_on ? "on" : "off"}</b></span>`;
+}
+
 export const RESOLUTIONS = { "1280×720": [1280, 720], "1920×1080": [1920, 1080], "2560×1440": [2560, 1440], "1024×1024": [1024, 1024] };
 
 export const RUNWAY_MANUAL = [
@@ -163,6 +190,38 @@ export function buildField(f) {
     prev.onclick = () => set(Math.max(0, (+n.value || 0) - 1));
     next.onclick = () => set((+n.value || 0) + 1);
     update = () => { if (document.activeElement !== n) n.value = getPath(state.config, f.k); };
+  } else if (type === "datetime") {
+    // UTC date + time, plus an hour-of-day slider that keeps the date
+    const d = el("input", { type: "datetime-local", step: 1 });
+    const r = el("input", { type: "range", min: 0, max: 1439, step: 1 });
+    const hint2 = el("div", { class: "muted small" });
+    d.style.gridColumn = "1 / -1";
+    row = el("div", { class: "prm text" }, lbl, el("span"), d, el("div", { style: "grid-column:1/-1" }, r, hint2));
+    const toIso = (v) => { if (!v) return null; if (v.length === 16) v += ":00"; return v.slice(0, 19) + "Z"; };
+    d.addEventListener("change", () => { const v = toIso(d.value); if (v) setConfig(f.k, v); });
+    r.addEventListener("input", () => {
+      setRangeFill(r);
+      const cur = String(getPath(state.config, f.k) || "2026-06-15T12:00:00Z");
+      const m = +r.value, hh = String(Math.floor(m / 60)).padStart(2, "0"), mm = String(m % 60).padStart(2, "0");
+      setConfig(f.k, `${cur.slice(0, 10)}T${hh}:${mm}:00Z`);
+    });
+    update = () => {
+      const v = String(getPath(state.config, f.k) || "");
+      if (document.activeElement !== d) d.value = v.replace("Z", "").slice(0, 19);
+      const hm = v.slice(11, 16).split(":").map(Number);
+      if (document.activeElement !== r && hm.length === 2) { r.value = hm[0] * 60 + hm[1]; setRangeFill(r); }
+      hint2.textContent = v ? `UTC hour of day: ${v.slice(11, 16)}` : "";
+    };
+  } else if (type === "choice") {
+    const s = el("select", {}, ...f.options.map(([v, t]) => el("option", { value: v }, t)));
+    row = el("div", { class: "prm text" }, lbl, s);
+    s.addEventListener("change", () => setConfig(f.k, s.value));
+    update = () => { s.value = getPath(state.config, f.k); };
+  } else if (type === "bool") {
+    const c = el("input", { type: "checkbox" });
+    row = el("div", { class: "prm" }, lbl, el("div", { style: "text-align:right" }, c));
+    c.addEventListener("change", () => setConfig(f.k, c.checked));
+    update = () => { c.checked = !!getPath(state.config, f.k); };
   } else if (type === "text") {
     const t = el("input", { type: "text", spellcheck: "false" });
     row = el("div", { class: "prm text" }, lbl, t);
@@ -190,6 +249,16 @@ export function buildGroups(container, groups) {
         el("button", { class: "btn small", onclick: () => patchConfig({ camera: { plan_width: w, plan_height: h } }) }, name))));
     }
     g.fields.forEach(f => box.append(buildField(f)));
+    if (g.time) {
+      const info = el("div", { class: "sun-info" });
+      const presets = el("div", { class: "presets mt-s" }, ...[["day", "☀ Day"], ["golden", "Golden hour"], ["twilight", "Twilight"], ["dusk", "Dusk"], ["night", "☾ Night"]]
+        .map(([k, t]) => el("button", { class: "btn small", onclick: async () => {
+          try { const r = await api("sun_presets", { method: "POST", body: { config: state.config } }); setConfig("scene.time_utc", r[k]); }
+          catch (e) { toast(e.message, "err"); }
+        } }, t)));
+      box.append(presets, info);
+      on("sim", () => { info.innerHTML = sunSummary(state.sim && state.sim.scene); });
+    }
     container.append(box);
   }
 }

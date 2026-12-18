@@ -19,7 +19,7 @@ from exactly the planned camera pose, so the labels match the rendered images.
 | File | Role |
 |------|------|
 | `approach_gen.py` | CLI. Modes: `plan` (trajectory + labels + `cesium_poses.json`), `overlay`, `video`, and MSFS-only `read` / `capture` (SimConnect, Windows). Holds the default `CONFIG`. |
-| `studio.py` | Approach Studio server (stdlib only): serves `studio/`, a JSON API (`/api/defaults`, `/api/simulate`, `/api/runs`, `/api/configs`, `/api/jobs` with SSE log), run files under `/runs/<run>/` (with HTTP Range) and saves POSTed frames. Jobs run `approach_gen.py` as a subprocess with the same CLI arguments. |
+| `studio.py` | Approach Studio server (stdlib only): serves `studio/`, a JSON API (`/api/defaults`, `/api/simulate`, `/api/frame`, `/api/sun_presets`, `/api/runs`, `/api/configs`, `/api/jobs` with SSE log), run files under `/runs/<run>/` (with HTTP Range) and saves POSTed frames. Jobs run `approach_gen.py` as a subprocess with the same CLI arguments. |
 | `studio/` | Studio web UI: `index.html`, `studio.css` and ES modules in `js/` (no build step): `core.js` (API, state, undo, autosave), `forms.js` (parameter schema), `charts.js` + `trajectory.js` (profile, top view, attitude, camera view), `cesium.js` (corner marking and batch render), `app.js` (steps, runs, jobs). |
 | `configs/` | Configs saved from the studio (same keys as `CONFIG`). |
 | `serve_capture.py` | Classic flow. Local HTTP server: serves `cesium_render.html`, exposes the run folder under `/run/`, saves POSTed frames to `<run>/cesium_frames/`. |
@@ -42,7 +42,12 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
 - If you change the columns of `labels_plan.csv` (`LABEL_FIELDS`) or the `meta.json`
   structure, update `README.md` and the CSV parsing in `cesium_render.html`, `studio/js/cesium.js` and
   `studio/js/app.js` (labels table).
-- `approach_gen.simulate()` feeds the studio charts and must stay side-effect free (no files written).
+- `approach_gen.simulate()` / `frame_detail()` / `sun_presets()` feed the studio and must stay side-effect
+  free (no files written).
+- Time of day and lights are computed in Python and exported in `cesium_poses.json` (`scene`, `lights`) and
+  `meta.json` (`scene`): `sun_position` (NOAA), `scene_palette` (exposure, tint and sky colors by sun
+  elevation), `runway_lights` (runway coordinates). The browser only applies them (`studio/js/cesium.js`:
+  tileset `CustomShader`, sky, stars, bloom, point lights, PAPI colors). Lights never change the labels.
   Keep the CLI arguments in `studio.py` (`start_job`) and `studio/js/app.js` (`cmdFor`) in step with `main()`.
 - `progress k/n what` lines printed by `approach_gen.py` (only with `APPROACH_GEN_PROGRESS=1`, set by
   `studio.py`) are parsed by the studio for progress bars.

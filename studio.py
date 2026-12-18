@@ -12,6 +12,8 @@ render the frames with CesiumJS. Runs live in runs/<name>/, saved configs in con
 Only the Python standard library is used here (plus approach_gen.py's numpy).
 """
 import argparse
+import contextlib
+import io
 import json
 import mimetypes
 import os
@@ -301,7 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
             if path.startswith("/api/"):
-                return self._api(method, path[5:].strip("/").split("/"), query)
+                with contextlib.redirect_stdout(io.StringIO()):   # approach_gen prints are for the CLI
+                    return self._api(method, path[5:].strip("/").split("/"), query)
             if path.startswith("/runs/") and method == "POST":
                 return self._save_frame(path)
             if method in ("GET", "HEAD"):
@@ -340,6 +343,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body_json()
             cfg = approach_gen.load_config(override=body.get("config") or {})
             return self._json(approach_gen.simulate(cfg, int(body.get("max_points", 900))))
+        if head == "frame" and method == "POST":
+            body = self._body_json()
+            cfg = approach_gen.load_config(override=body.get("config") or {})
+            return self._json(approach_gen.frame_detail(cfg, int(body.get("i", 0))))
+        if head == "sun_presets" and method == "POST":
+            cfg = approach_gen.load_config(override=self._body_json().get("config") or {})
+            return self._json(approach_gen.sun_presets(cfg))
         if head == "configs":
             if len(parts) == 1 and method == "GET":
                 return self._json(list_configs())

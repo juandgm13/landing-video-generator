@@ -1,5 +1,5 @@
 // Trajectory visualization: side profile, top view, attitude strips and camera view.
-import { $, el, state, on, emit, setConfig, fmt, clamp, tooltip, setRangeFill } from "./core.js";
+import { $, el, state, on, emit, api, setConfig, fmt, clamp, tooltip, setRangeFill } from "./core.js";
 import { C, PHASE_COLOR, FONT, MONO, Surface, scale, ticks, gridX, gridY, phaseBands, phaseLine, handle,
          dashed, polyline, clipHalf, fillPoly, fmtDist } from "./charts.js";
 
@@ -211,8 +211,10 @@ function drawCam(ctx, w, h) {
   const ox = (w - iw * s) / 2, oy = (h - ih * s) / 2, P = (p) => [ox + p[0] * s, oy + p[1] * s];
   ctx.save(); ctx.beginPath(); ctx.rect(ox, oy, iw * s, ih * s); ctx.clip();
   // ground everywhere, then sky on the sky side of the horizon
+  const pal = sim.scene ? sim.scene.palette : null;
+  const rgb = (c, k = 1) => `rgb(${c.map(v => Math.round(v * k)).join(",")})`;
   const g = ctx.createLinearGradient(0, oy, 0, oy + ih * s);
-  g.addColorStop(0, "#2a3526"); g.addColorStop(1, "#1a2219");
+  g.addColorStop(0, pal ? rgb(pal.ground) : "#2a3526"); g.addColorStop(1, pal ? rgb(pal.ground, 0.7) : "#1a2219");
   ctx.fillStyle = g; ctx.fillRect(ox, oy, iw * s, ih * s);
   const hz = c.horizon;
   const rect = [[0, 0], [iw, 0], [iw, ih], [0, ih]];
@@ -221,15 +223,35 @@ function drawCam(ctx, w, h) {
     let a = y1 - y2, b = x2 - x1, cc = -(a * x1 + b * y1);
     if (a * hz.sky[0] + b * hz.sky[1] + cc < 0) { a = -a; b = -b; cc = -cc; }
     const sky = clipHalf(rect, a, b, cc).map(P);
-    const sg = ctx.createLinearGradient(0, oy, 0, oy + ih * s);
-    sg.addColorStop(0, "#3d6d9e"); sg.addColorStop(1, "#a9c8e8");
+    // gradient perpendicular to the horizon, from the horizon color to the zenith color
+    const n = Math.hypot(a, b) || 1, hx = P([(x1 + x2) / 2, (y1 + y2) / 2]), span = 0.6 * ih * s;
+    const sg = ctx.createLinearGradient(hx[0], hx[1], hx[0] + a / n * span, hx[1] + b / n * span);
+    sg.addColorStop(0, pal ? rgb(pal.sky_horizon) : "#a9c8e8"); sg.addColorStop(1, pal ? rgb(pal.sky_top) : "#3d6d9e");
     fillPoly(ctx, sky, sg);
+    if (pal && pal.stars) {   // a few fixed stars on the sky side
+      ctx.fillStyle = "rgba(255,255,255,.7)";
+      for (let k = 0; k < 70; k++) {
+        const sx = (k * 7919 % 997) / 997 * iw, sy = (k * 104729 % 991) / 991 * ih;
+        if (a * sx + b * sy + cc > 20) { const q = P([sx, sy]); ctx.fillRect(q[0], q[1], 1, 1); }
+      }
+    }
     ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(...P(hz.p1)); ctx.lineTo(...P(hz.p2)); ctx.stroke();
+  }
+  // runway lights (projected by the server for the frame under the cursor)
+  const lit = sim.scene && sim.scene.lights_on;
+  if (lit && lightCache.i === c.i && lightCache.key === simKey) {
+    const LC = { white: "255,244,214", yellow: "255,205,80", green: "60,255,140", red: "255,50,40", papi_white: "255,250,235", papi_red: "255,40,30" };
+    const k = sim.scene.light_intensity || 1, night = !pal || pal.bloom;
+    for (const [u, v, col, r] of lightCache.lights) {
+      const [px, py] = P([u, v]), rr = Math.max(0.6, r * k * s * 1.6);
+      if (night) { ctx.fillStyle = `rgba(${LC[col]},.18)`; ctx.beginPath(); ctx.arc(px, py, rr * 3, 0, 7); ctx.fill(); }
+      ctx.fillStyle = `rgb(${LC[col]})`; ctx.beginPath(); ctx.arc(px, py, rr, 0, 7); ctx.fill();
+    }
   }
   // runway polygon (labels)
   if (c.poly.length) {
     const pts = c.poly.map(P);
-    fillPoly(ctx, pts, "rgba(61,220,132,.22)");
+    fillPoly(ctx, pts, lit ? "rgba(61,220,132,.08)" : "rgba(61,220,132,.22)");
     ctx.strokeStyle = C.label; ctx.lineWidth = 1.6; ctx.beginPath();
     pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.closePath(); ctx.stroke();
   }
@@ -246,6 +268,23 @@ function drawCam(ctx, w, h) {
   ctx.beginPath(); ctx.moveTo(cx - 10, cy); ctx.lineTo(cx - 3, cy); ctx.moveTo(cx + 3, cy); ctx.lineTo(cx + 10, cy);
   ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy - 3); ctx.moveTo(cx, cy + 3); ctx.lineTo(cx, cy + 10); ctx.stroke();
   ctx.restore();
+}
+
+// lights for the camera view: one request in flight, the latest cursor wins
+let lightCache = { i: -1, key: "", lights: [] }, simKey = "", lightBusy = false, lightWanted = null;
+async function fetchLights() {
+  const sim = state.sim;
+  if (!sim || !sim.scene || !sim.scene.lights_on) return;
+  const c = sim.samples[state.cursor]; if (!c) return;
+  if (lightCache.i === c.i && lightCache.key === simKey) return;
+  if (lightBusy) { lightWanted = true; return; }
+  lightBusy = true;
+  const key = simKey;
+  try {
+    const r = await api("frame", { method: "POST", body: { config: state.config, i: c.i } });
+    if (key === simKey) { lightCache = { i: r.i, key, lights: r.lights }; surfaces.cam.invalidate(); }
+  } catch (e) { /* the thumbnail just shows no lights */ }
+  finally { lightBusy = false; if (lightWanted) { lightWanted = false; fetchLights(); } }
 }
 
 // ---------------------------------------------------------------- readouts
@@ -284,6 +323,7 @@ export function setCursor(i) {
   if (!state.sim) return;
   state.cursor = clamp(Math.round(i), 0, state.sim.samples.length - 1);
   redrawAll();
+  fetchLights();
   emit("cursor");
 }
 
@@ -378,7 +418,9 @@ export function initTrajectory() {
   $("btnPlay").onclick = () => togglePlay();
   on("sim", () => {
     if (state.sim) $("cvCam").style.aspectRatio = `${state.sim.image.width} / ${state.sim.image.height}`;
+    simKey = JSON.stringify(state.config);
     redrawAll();
+    fetchLights();
   });
   on("config", () => Object.values(surfaces).forEach(s => s.invalidate()));
   document.addEventListener("keydown", (e) => {

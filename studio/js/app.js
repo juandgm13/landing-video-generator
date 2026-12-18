@@ -1,7 +1,7 @@
 // Approach Studio main module: navigation, runs, runway, plan, output and the job console.
 import { $, el, api, state, on, emit, loadConfig, setConfig, saveNow, refreshStatus, undo, redo, toast,
          copyText, runUrl, deepCopy, fmt, setRangeFill, getPath } from "./core.js";
-import { TRAJECTORY, CAMERA, RUNWAY_MANUAL, buildGroups, buildField, refreshForms, boundRows } from "./forms.js";
+import { TRAJECTORY, CAMERA, SCENE, RUNWAY_MANUAL, buildGroups, buildField, refreshForms, boundRows } from "./forms.js";
 import { initTrajectory, resizeTrajectory, setCursor } from "./trajectory.js";
 import { initCesium, setMode as setCesiumMode } from "./cesium.js";
 import { Surface, scale, C, PHASE_COLOR, FONT, phaseLine, fillPoly, dashed } from "./charts.js";
@@ -10,7 +10,7 @@ const STEPS = {
   run: { title: "Run", sub: "Create a run folder or open an existing one." },
   runway: { title: "Runway", sub: "Mark the 4 runway corners on the 3D map, or type the runway data by hand." },
   trajectory: { title: "Trajectory", sub: "Shape the approach, flare, touchdown and rollout. Everything updates live." },
-  camera: { title: "Camera", sub: "Field of view, mounting offset and image size of the rendered frames." },
+  camera: { title: "Camera & time", sub: "Field of view, image size, time of day (day, dusk or night) and airport lights." },
   plan: { title: "Plan & preview", sub: "Run approach_gen.py plan: labels, poses for CesiumJS and a schematic preview." },
   render: { title: "Render", sub: "Render every planned camera pose with CesiumJS. Frames are saved to the run folder." },
   output: { title: "Overlay & video", sub: "Draw the labels over the frames to check them, and encode the videos." },
@@ -71,7 +71,8 @@ function updateNav() {
   const corners = cfg.runway.corners_llh;
   set("runway", corners ? "done" : "", corners ? `4 corners · ${sim ? sim.runway.length_m.toFixed(0) + " m" : ""}` : `Manual · ${cfg.runway.name || ""}`);
   set("trajectory", st?.has_config ? "done" : "", sim ? `${sim.summary.frames} frames · ${sim.summary.duration_s.toFixed(1)} s` : "Path and deviations");
-  set("camera", st?.has_config ? "done" : "", `${cfg.camera.plan_width}×${cfg.camera.plan_height} · ${cfg.camera.hfov_deg}°`);
+  set("camera", st?.has_config ? "done" : "", `${cfg.camera.plan_width}×${cfg.camera.plan_height} · ${cfg.camera.hfov_deg}°` +
+      (sim && sim.scene ? ` · ${sim.scene.light_condition}` : ""));
   if (!st) return;
   set("plan", st.has_plan ? (st.plan_stale ? "stale" : "done") : "", st.has_plan ? (st.plan_stale ? "Out of date: regenerate" : `${st.planned_frames} frames planned`) : "Not generated");
   const nf = st.frames.cesium_frames || 0;
@@ -247,6 +248,12 @@ function drawRunwaySchematic(ctx, w, h) {
   ctx.strokeStyle = C.runwayEdge; ctx.lineWidth = 1.2; ctx.beginPath(); pc.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.closePath(); ctx.stroke();
   dashed(ctx, ...P(toEN([0, 0])), ...P(toEN([r.length_m, 0])), "rgba(255,255,255,.7)", [12, 10], 1.5);
   ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(...pc[0]); ctx.lineTo(...pc[1]); ctx.stroke();
+  // airport lights (layout)
+  const LC = { white: "#fff4d6", yellow: "#ffcd50", green: "#3cff8c", red: "#ff3228", papi_white: "#ffffff" };
+  for (const [lx, ly, col] of s.lights_xy || []) {
+    const q = P(toEN([lx, ly]));
+    ctx.fillStyle = LC[col] || "#fff"; ctx.fillRect(q[0] - 1, q[1] - 1, 2, 2);
+  }
   // approach path
   phaseLine(ctx, path.map(P), s.samples.filter(p => p.x >= xmin).map(p => p.phase), 2);
   const cur = s.samples[state.cursor];
@@ -488,7 +495,7 @@ async function boot() {
   } catch (e) { toast("Cannot reach studio.py: " + e.message, "err", 10000); return; }
 
   buildGroups($("trajParams"), TRAJECTORY);
-  buildGroups($("camParams"), CAMERA);
+  buildGroups($("camParams"), [...CAMERA, ...SCENE]);
   buildRunwayParams();
   initTrajectory();
   initCesium();

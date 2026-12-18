@@ -351,3 +351,14 @@ textarea { width: 100%; min-height: 90px; background: #0b121c; color: var(--text
   .tv-main { grid-template-rows: 300px 200px 300px; }
   .step.split.active { grid-template-columns: 300px 1fr; }
 }
+
+/* time of day */
+.sun-info { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.sun-info b { color: var(--text); font-family: var(--mono); font-weight: 550; }
+.cond { font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: .05em; }
+.cond.day { background: rgba(250,204,21,.15); color: #fde68a; border: 1px solid rgba(250,204,21,.4); }
+.cond.golden { background: rgba(251,146,60,.15); color: #fdba74; border: 1px solid rgba(251,146,60,.45); }
+.cond.twilight { background: rgba(244,114,182,.13); color: #f9a8d4; border: 1px solid rgba(244,114,182,.4); }
+.cond.dusk { background: rgba(129,140,248,.15); color: #c7d2fe; border: 1px solid rgba(129,140,248,.45); }
+.cond.night { background: rgba(30,41,59,.9); color: #cbd5e1; border: 1px solid #475569; }
+input[type=datetime-local] { background: #0b121c; color: var(--text); border: 1px solid var(--line2); border-radius: 7px; padding: 5px 6px; font: 12px var(--mono); min-width: 0; width: 100%; }

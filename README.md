@@ -17,7 +17,8 @@ Open http://127.0.0.1:8000 in Chrome or Edge and follow the steps in the sidebar
    camera view update live. Drag the handles on the profile (start point and glide slope, flare height,
    aim point, touchdown, rollout end) and on the top view (lateral deviation). Noise presets, random seed,
    play button, undo/redo (Ctrl+Z / Ctrl+Shift+Z).
-4. **Camera**: FOV, tilt, offset and image size.
+4. **Camera & time**: FOV, tilt, offset and image size; date and time (UTC) with an hour slider and
+   *Day / Golden hour / Twilight / Dusk / Night* buttons, sun elevation, and airport lighting options.
 5. **Plan & preview**: runs `approach_gen.py plan --preview`, plays `preview.mp4` next to the labels table.
 6. **Render**: CesiumJS check overlay and batch render (same as `cesium_render.html`).
 7. **Overlay & video**: runs `overlay` and `video`, frame browser (rendered / overlay / side by side) and players.
@@ -94,7 +95,9 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
   the 4 corners in pixels (empty if behind the camera), the visible runway polygon clipped to the image
   (`visible_poly`), its bounding box and whether the whole runway is visible.
   Since Cesium places the camera exactly at the planned pose, these labels are valid as is.
-- `meta.json`: K matrix, image size, corners and conventions.
+- `meta.json`: K matrix, image size, corners, conventions and `scene` (UTC time, sun elevation and
+  azimuth, `light_condition` = day / golden / twilight / dusk / night, whether the lights were on).
+  `cesium_poses.json` also carries `scene`, the airport `lights` and each frame's time offset `t`.
 
 ## Useful settings
 - More trajectories: `--seed 2`, `--seed 3`… with a different `--out` folder each time.
@@ -105,8 +108,17 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
   `rollout_m` (0 = end at touchdown) and `rollout_end_speed_mps`.
 - Sharpness: *Quality (SSE)* defaults to 16 (Cesium's default). Lower values are sharper but request
   many more tiles; below 8, low near-level views (approach / rollout) can take minutes per frame.
-- Time of day: *UTC time* field. Mostly affects World Terrain; in Google 3D Tiles
-  lighting is baked into the textures.
+- Time of day: `scene.time_utc` in the config (studio: *Camera & time*). The sun elevation at the
+  runway sets the look: `day` (> 6°), `golden` (0–6°), `twilight` (0 to −6°), `dusk` (−6 to −12°) and
+  `night` (< −12°). Google 3D Tiles have daylight baked into their textures, so the studio darkens and
+  tints the scenery (`night_exposure`), makes the sky follow the sun, shows stars and adds glow at night.
+  The classic `cesium_render.html` page only takes the time from the run and does not apply these effects.
+- Airport lights: `scene.lights` (`auto` turns them on when the sun is below about 1°), `approach_lights`
+  (`full` = approach lights with red side rows and touchdown-zone lights, `simple`, `none`), `papi` and
+  `light_intensity`. Edge (yellow in the last 600 m), threshold (green), end (red) and centerline lights are
+  built from the runway geometry in a simplified ICAO style; they are for realism, not a certified layout.
+  The PAPI shows white/red per unit according to the camera's angle, so it matches the glide path deviation.
+  Approach lights are placed on the 3D ground when the render loads.
 - Attribution: if you publish images generated with Google or Cesium data, include their
   credits (the ones shown at the bottom of the viewer).
 

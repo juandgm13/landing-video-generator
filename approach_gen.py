@@ -30,6 +30,7 @@ Requirements (Windows, 64-bit Python, for MSFS capture):
 
 import argparse
 import csv
+import datetime as dt
 import json
 import math
 import os
@@ -93,6 +94,15 @@ CONFIG = {
         "tilt_deg": 0.0,                # extra camera tilt (+ = up)
         "plan_width": 1920,             # image size, plan mode only
         "plan_height": 1080,
+    },
+    # --- Scene: time of day and airport lighting (CesiumJS render, preview and meta.json) ---
+    "scene": {
+        "time_utc": "2026-06-15T10:00:00Z",  # render time at the first frame (advances with the video)
+        "lights": "auto",           # runway lights: auto (sun below ~1°) | on | off
+        "approach_lights": "full",  # full (approach lights + touchdown zone) | simple | none
+        "papi": True,               # 4-unit PAPI on the left side at the aim point
+        "light_intensity": 1.0,     # size/brightness factor of the lights
+        "night_exposure": 0.12,     # brightness of the 3D scenery at night (1 = daylight)
     },
     # --- Simulator ---
     "sim": {
@@ -452,6 +462,254 @@ def make_trajectory(cfg, frame):
 
 
 # =============================================================================
+# Scene: sun position, lighting palette and runway lights
+# =============================================================================
+def parse_utc(text):
+    """ISO 8601 time ("2026-06-15T10:00:00Z") -> aware UTC datetime."""
+    t = dt.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+
+
+def format_utc(t):
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sun_position(lat, lon, when):
+    """Sun elevation and azimuth (degrees, azimuth clockwise from true north) and local
+    solar time (hours) with the NOAA solar calculator equations (~0.01 deg, 1800-2100).
+    Elevation includes the standard atmospheric refraction."""
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    jc = (jd - 2451545.0) / 36525.0
+    L0 = (280.46646 + jc * (36000.76983 + jc * 0.0003032)) % 360
+    M = 357.52911 + jc * (35999.05029 - 0.0001537 * jc)
+    e = 0.016708634 - jc * (0.000042037 + 0.0000001267 * jc)
+    r = math.radians
+    C = (math.sin(r(M)) * (1.914602 - jc * (0.004817 + 0.000014 * jc))
+         + math.sin(r(2 * M)) * (0.019993 - 0.000101 * jc) + math.sin(r(3 * M)) * 0.000289)
+    omega = 125.04 - 1934.136 * jc
+    app_long = L0 + C - 0.00569 - 0.00478 * math.sin(r(omega))
+    eps0 = 23 + (26 + (21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))) / 60) / 60
+    eps = eps0 + 0.00256 * math.cos(r(omega))
+    decl = math.asin(math.sin(r(eps)) * math.sin(r(app_long)))
+    y = math.tan(r(eps / 2)) ** 2
+    eqt = 4 * math.degrees(y * math.sin(2 * r(L0)) - 2 * e * math.sin(r(M))
+                           + 4 * e * y * math.sin(r(M)) * math.cos(2 * r(L0))
+                           - 0.5 * y * y * math.sin(4 * r(L0)) - 1.25 * e * e * math.sin(2 * r(M)))
+    u = when.astimezone(dt.timezone.utc)
+    minutes = u.hour * 60 + u.minute + u.second / 60 + u.microsecond / 6e7
+    tst = (minutes + eqt + 4 * lon) % 1440
+    ha = r(tst / 4 - 180)
+    la = r(lat)
+    cz = math.sin(la) * math.sin(decl) + math.cos(la) * math.cos(decl) * math.cos(ha)
+    zen = math.acos(max(-1.0, min(1.0, cz)))
+    elev = 90 - math.degrees(zen)
+    # refraction (NOAA approximation)
+    te = math.tan(r(elev))
+    if elev > 85:
+        refr = 0.0
+    elif elev > 5:
+        refr = 58.1 / te - 0.07 / te ** 3 + 0.000086 / te ** 5
+    elif elev > -0.575:
+        refr = 1735 + elev * (-518.2 + elev * (103.4 + elev * (-12.79 + elev * 0.711)))
+    else:
+        refr = -20.774 / te
+    elev += refr / 3600
+    az = math.degrees(math.atan2(math.sin(ha), math.cos(ha) * math.sin(la) - math.tan(decl) * math.cos(la)))
+    return elev, (az + 180) % 360, tst / 60
+
+
+def light_condition(elev):
+    return ("day" if elev > 6 else "golden" if elev > 0 else "twilight" if elev > -6
+            else "dusk" if elev > -12 else "night")
+
+
+# Look of the scene by sun elevation: exposure and tint of the 3D scenery, sky colors.
+# Interpolated linearly between these anchors; "exposure" at the night anchor is night_exposure.
+_PALETTE = [  # elev, exposure, tint RGB, saturation, sky top RGB, sky horizon RGB, ground RGB
+    (10.0, 1.00, (1.00, 1.00, 1.00), 1.00, (61, 109, 158), (169, 200, 232), (42, 53, 38)),
+    (3.0, 0.92, (1.08, 0.96, 0.84), 1.05, (72, 104, 150), (238, 188, 132), (48, 46, 34)),
+    (-3.0, 0.50, (0.88, 0.90, 1.08), 0.70, (34, 50, 96), (196, 122, 92), (28, 30, 32)),
+    (-9.0, 0.24, (0.76, 0.84, 1.15), 0.45, (12, 18, 42), (44, 48, 84), (14, 16, 22)),
+    (-15.0, None, (0.70, 0.80, 1.15), 0.30, (4, 6, 14), (10, 14, 28), (6, 7, 10)),
+]
+
+
+def scene_palette(elev, night_exposure=0.12):
+    rows = [list(p) for p in _PALETTE]
+    rows[-1][1] = night_exposure
+    rows[-2][1] = max(rows[-2][1], night_exposure)
+    if elev >= rows[0][0]:
+        a = b = rows[0]; f = 0.0
+    elif elev <= rows[-1][0]:
+        a = b = rows[-1]; f = 0.0
+    else:
+        k = next(i for i in range(len(rows) - 1) if rows[i + 1][0] <= elev)
+        a, b = rows[k], rows[k + 1]
+        f = (a[0] - elev) / (a[0] - b[0])
+    mix = lambda u, v: (u + (v - u) * f) if not isinstance(u, (tuple, list)) else [round(x + (y - x) * f, 4) for x, y in zip(u, v)]
+    return {"exposure": round(mix(a[1], b[1]), 4), "tint": mix(a[2], b[2]), "saturation": round(mix(a[3], b[3]), 4),
+            "sky_top": [round(x) for x in mix(a[4], b[4])], "sky_horizon": [round(x) for x in mix(a[5], b[5])],
+            "ground": [round(x) for x in mix(a[6], b[6])], "stars": elev < -6, "bloom": elev < -3}
+
+
+def scene_info(cfg, rw=None):
+    """Time, sun and lighting summary for the first frame (written to meta.json / cesium_poses.json)."""
+    sc, rw = cfg.get("scene", {}), rw or cfg["runway"]
+    when = parse_utc(sc.get("time_utc", CONFIG["scene"]["time_utc"]))
+    elev, az, solar = sun_position(rw["thr_lat"], rw["thr_lon"], when)
+    mode = sc.get("lights", "auto")
+    lights_on = mode == "on" or (mode == "auto" and elev < 1.0)
+    return {
+        "time_utc": format_utc(when), "local_solar_time": f"{int(solar):02d}:{int(solar % 1 * 60):02d}",
+        "sun_elevation_deg": round(elev, 2), "sun_azimuth_deg": round(az, 2),
+        "light_condition": light_condition(elev), "lights_on": lights_on,
+        "light_intensity": sc.get("light_intensity", 1.0),
+        "palette": scene_palette(elev, sc.get("night_exposure", 0.12)),
+    }
+
+
+def time_for_sun_elevation(lat, lon, day_utc, target, evening=True):
+    """UTC time on the given day when the sun crosses `target` elevation in the evening
+    (or morning); falls back to solar midnight/noon when it never gets there."""
+    base = dt.datetime(day_utc.year, day_utc.month, day_utc.day, tzinfo=dt.timezone.utc)
+    noon = base + dt.timedelta(hours=12 - lon / 15)
+    elev = lambda t: sun_position(lat, lon, t)[0]
+    a, b = (noon, noon + dt.timedelta(hours=12)) if evening else (noon - dt.timedelta(hours=12), noon)
+    ts = [a + (b - a) * k / 144 for k in range(145)]
+    vs = [elev(t) - target for t in ts]
+    for k in range(144):
+        if vs[k] == 0 or (vs[k] > 0) != (vs[k + 1] > 0):
+            lo, hi = ts[k], ts[k + 1]
+            for _ in range(30):
+                mid = lo + (hi - lo) / 2
+                if (elev(mid) - target > 0) == (vs[k] > 0):
+                    lo = mid
+                else:
+                    hi = mid
+            return lo.replace(microsecond=0)
+    best = min(range(145), key=lambda k: abs(vs[k]))      # never reached: closest time
+    return ts[best].replace(microsecond=0)
+
+
+LIGHT_RGB = {"white": (255, 244, 214), "yellow": (255, 205, 80), "green": (60, 255, 140),
+             "red": (255, 50, 40), "papi_white": (255, 250, 235), "papi_red": (255, 40, 30)}
+
+
+def runway_lights(cfg, rw):
+    """Simplified ICAO-style airport lighting in runway coordinates: list of
+    {"x" (m past the threshold), "y" (m right of the centerline), "z" (m up), "color", "kind"}.
+    PAPI units carry "angle_deg": white when seen from above that angle, red below."""
+    sc = cfg.get("scene", {})
+    if sc.get("lights", "auto") == "off":
+        return []
+    L, W = rw["length_m"], rw["width_m"]
+    z = lambda x: float(runway_surface_up(np.array(x), rw)) + 0.3
+    out = []
+    add = lambda x, y, color, kind, **kw: out.append(dict(x=round(x, 2), y=round(y, 2), z=round(z(x) if x >= 0 else 0.3, 3),
+                                                          color=color, kind=kind, **kw))
+    for x in list(np.arange(0.0, L, 60.0)) + [L]:                    # edge lights
+        for side in (-1, 1):
+            add(x, side * (W / 2 + 0.5), "yellow" if L - x < 600 else "white", "edge")
+    for y in np.arange(-W / 2, W / 2 + 0.01, 3.0):                   # threshold (green) and runway end (red)
+        add(0.0, y, "green", "threshold")
+        add(L, y, "red", "end")
+    for k, x in enumerate(np.arange(7.5, L, 15.0)):                  # centerline
+        d = L - x
+        add(x, 0.0, "red" if d < 300 or (d < 900 and k % 2) else "white", "centerline")
+    app = sc.get("approach_lights", "full")
+    if app != "none":
+        far = 900 if app == "full" else 420
+        for x in np.arange(-30.0, -far - 0.1, -30.0):                # approach centerline barrettes
+            for y in (-2.0, -1.0, 0.0, 1.0, 2.0):
+                add(x, y, "white", "approach")
+        cross = 15.0 if app == "full" else 9.0
+        for y in np.arange(-cross, cross + 0.01, 1.5):               # crossbar at 300 m
+            if abs(y) > 2.5:
+                add(-300.0, y, "white", "approach")
+        if app == "full":
+            for x in np.arange(-30.0, -270.1, -30.0):                # red side rows (first 300 m)
+                for side in (-1, 1):
+                    for y in (6.5, 8.0, 9.5):
+                        add(x, side * y, "red", "approach")
+            for x in np.arange(60.0, min(900.0, L / 2) + 0.1, 30.0):  # touchdown zone barrettes
+                for side in (-1, 1):
+                    for y in (0.0, 1.5, 3.0):
+                        add(x, side * (W / 6 + y), "white", "tdz")
+    if sc.get("papi", True):
+        gs = cfg["trajectory"]["glide_slope_deg"]
+        for k, da in enumerate((0.5, 1 / 6, -1 / 6, -0.5)):             # inner unit = highest angle
+            add(cfg["trajectory"]["aim_point_m"], -(W / 2 + 15 + 9 * k), "papi_white", "papi",
+                angle_deg=round(gs + da, 4))
+    return out
+
+
+def lights_enu(lights, rw):
+    fwd, right, up = runway_axes(rw["heading_true_deg"])
+    return np.array([l["x"] * fwd + l["y"] * right + l["z"] * up for l in lights]) if lights else np.zeros((0, 3))
+
+
+def papi_color(light, cam_enu, light_enu):
+    d = cam_enu - light_enu
+    ang = math.degrees(math.atan2(d[2], math.hypot(d[0], d[1])))
+    return "papi_white" if ang >= light["angle_deg"] else "papi_red"
+
+
+def project_lights(lights, L_enu, ac, pose, cam, K, w, h):
+    """Visible lights in pixels for one pose: [[u, v, color, radius_px], ...]."""
+    if not lights:
+        return []
+    xc = camera_coords(L_enu, ac, pose["hdg"], pose["pitch"], pose["roll"], cam)
+    cam_ned, _ = camera_pose(ac, pose["hdg"], pose["pitch"], pose["roll"], cam)
+    cam_enu = np.array([cam_ned[1], cam_ned[0], -cam_ned[2]])
+    out = []
+    for l, p, q in zip(lights, xc, L_enu):
+        if p[2] < 1.0:
+            continue
+        u, v = K[0, 0] * p[0] / p[2] + K[0, 2], K[1, 1] * p[1] / p[2] + K[1, 2]
+        if not (-5 <= u <= w + 5 and -5 <= v <= h + 5):
+            continue
+        color = papi_color(l, cam_enu, q) if l["kind"] == "papi" else l["color"]
+        rad = min(4.0, max(0.8, 2.5 * K[0, 0] / 1000 * 60 / p[2] ** 0.75))
+        out.append([round(float(u), 1), round(float(v), 1), color, round(float(rad), 2)])
+    return out
+
+
+def draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K):
+    """Sky/ground split by the horizon with the time-of-day colors, plus runway lights (BGR image)."""
+    import cv2
+    h, w = img.shape[:2]
+    pal = scene["palette"]
+    bgr = lambda c: tuple(int(v) for v in c[::-1])
+    ac = frame.to_enu(pose["lat"], pose["lon"], pose["alt_m"])
+    _, R_wc = camera_pose(ac, pose["hdg"], pose["pitch"], pose["roll"], cfg["camera"])
+    img[:] = bgr(pal["ground"])
+    hz = _horizon(pose["hdg"], R_wc, K)
+    if hz and hz["sky"]:
+        (x1, y1), (x2, y2) = hz["p1"], hz["p2"]
+        a, b = y1 - y2, x2 - x1
+        c = -(a * x1 + b * y1)
+        if a * hz["sky"][0] + b * hz["sky"][1] + c < 0:
+            a, b, c = -a, -b, -c
+        n = max(math.hypot(a, b), 1e-9)
+        a, b, c = a / n, b / n, c / n                                     # a*x + b*y + c = px above the horizon
+        rect = [np.array(q, float) for q in ((0, 0), (w, 0), (w, h), (0, h))]
+        top, hor = np.array(pal["sky_top"], float), np.array(pal["sky_horizon"], float)
+        bands, span = 24, 0.6 * h
+        for k in range(bands + 1):                                        # gradient as bands parallel to the horizon
+            d0 = span * k / bands
+            poly = _clip_poly(rect, lambda q: a * q[0] + b * q[1] + c >= d0,
+                              lambda p0, p1: p0 + (p1 - p0) * ((d0 - (a * p0[0] + b * p0[1] + c))
+                                                               / ((a * p1[0] + b * p1[1] + c) - (a * p0[0] + b * p0[1] + c))))
+            if len(poly) >= 3:
+                col = hor + (top - hor) * min(1.0, (k + 0.5) / bands)
+                cv2.fillPoly(img, [np.round(np.array(poly)).astype(np.int32)], bgr(col))
+    if scene["lights_on"]:
+        k = scene.get("light_intensity", 1.0)
+        for u, v, color, rad in project_lights(lights, L_enu, ac, pose, cfg["camera"], K, w, h):
+            cv2.circle(img, (int(round(u)), int(round(v))), max(1, int(round(rad * k))), bgr(LIGHT_RGB[color]), -1, cv2.LINE_AA)
+
+
+# =============================================================================
 # Labels
 # =============================================================================
 LABEL_FIELDS = (
@@ -516,6 +774,7 @@ def write_meta(out, cfg, frame, corners, K, w, h):
             "pitch": "+ nose up", "roll": "+ right wing down",
             "pixels": "origin top-left, u to the right, v downwards",
         },
+        "scene": scene_info(cfg),
         "config": cfg,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -618,9 +877,41 @@ def simulate(cfg, max_points=900):
             "corners_xy": [[round(float(c @ fwd), 2), round(float(c @ right), 2)] for c in corners],
         },
         "image": {"width": w, "height": h, "hfov_deg": cam["hfov_deg"]},
+        "scene": scene_info(cfg, rw),
+        "lights_xy": [[l["x"], l["y"], l["color"]] for l in runway_lights(cfg, rw)],
         "summary": {"frames": n, "duration_s": round(n / fps, 2), "fps": fps,
                     "visible_pct": round(100.0 * visible / len(samples), 1), "phases_s": phases},
         "warnings": warnings,
+    }
+
+
+def frame_detail(cfg, i):
+    """Projected runway lights (pixels, with PAPI colors) for frame i of the planned trajectory."""
+    cfg = json.loads(json.dumps(cfg))
+    rw = derive_runway_from_corners(cfg["runway"])
+    frame = LocalFrame(rw["thr_lat"], rw["thr_lon"], rw["thr_alt_m"])
+    traj = make_trajectory(cfg, frame)
+    p = traj[max(0, min(int(i), len(traj) - 1))]
+    cam = cfg["camera"]
+    w, h = cam["plan_width"], cam["plan_height"]
+    K = intrinsics(w, h, cam["hfov_deg"])
+    lights = runway_lights(cfg, rw)
+    ac = frame.to_enu(p["lat"], p["lon"], p["alt_m"])
+    return {"i": p["i"], "lights": project_lights(lights, lights_enu(lights, rw), ac, p, cam, K, w, h)}
+
+
+def sun_presets(cfg):
+    """UTC times on the configured date for the studio's Day / Golden hour / Twilight / Dusk / Night buttons."""
+    rw = derive_runway_from_corners(json.loads(json.dumps(cfg["runway"])))
+    day = parse_utc(cfg.get("scene", {}).get("time_utc", CONFIG["scene"]["time_utc"]))
+    lat, lon = rw["thr_lat"], rw["thr_lon"]
+    noon = time_for_sun_elevation(lat, lon, day, 90, evening=False)   # closest to the highest sun
+    return {
+        "day": format_utc(noon - dt.timedelta(hours=2)),
+        "golden": format_utc(time_for_sun_elevation(lat, lon, day, 4.0)),
+        "twilight": format_utc(time_for_sun_elevation(lat, lon, day, -3.0)),
+        "dusk": format_utc(time_for_sun_elevation(lat, lon, day, -9.0)),
+        "night": format_utc(time_for_sun_elevation(lat, lon, day, -18.0)),
     }
 
 
@@ -742,8 +1033,12 @@ def mode_plan(cfg, args):
         if pdir.exists():
             shutil.rmtree(pdir)
         pdir.mkdir()
-        for k, r in enumerate(labels):
-            img = np.full((h, w, 3), (60, 45, 30), np.uint8)
+        scene = scene_info(cfg)
+        lights = runway_lights(cfg, cfg["runway"])
+        L_enu = lights_enu(lights, cfg["runway"])
+        for k, (r, pose) in enumerate(zip(labels, traj)):
+            img = np.zeros((h, w, 3), np.uint8)
+            draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K)
             _draw(img, r)
             cv2.imwrite(str(pdir / r["file"]), img)
             _progress(k + 1, len(labels), "preview")
@@ -752,7 +1047,9 @@ def mode_plan(cfg, args):
 
 def write_cesium_poses(out, cfg, frame, corners, traj, w, h):
     """Exports for CesiumJS the camera ECEF position and direction/up vectors,
-    computed with exactly the same rotation used for the label projection."""
+    computed with exactly the same rotation used for the label projection,
+    plus the scene (time, sun, lighting palette) and the runway lights."""
+    lights = runway_lights(cfg, cfg["runway"])
     def ned_vec_to_ecef(v):
         enu = np.array([v[1], v[0], -v[2]])
         return frame.R.T @ enu
@@ -765,13 +1062,18 @@ def write_cesium_poses(out, cfg, frame, corners, traj, w, h):
         pos = frame.ecef0 + frame.R.T @ cam_enu
         fwd = ned_vec_to_ecef(R_wc @ np.array([1.0, 0, 0]))
         up = ned_vec_to_ecef(-(R_wc @ np.array([0, 0, 1.0])))
-        frames_out.append({"i": p["i"], "file": f"frame_{p['i']:05d}.png",
+        frames_out.append({"i": p["i"], "file": f"frame_{p['i']:05d}.png", "t": round(p["t"], 4),
                            "pos": [round(float(x), 4) for x in pos],
                            "dir": [round(float(x), 9) for x in fwd],
                            "up": [round(float(x), 9) for x in up]})
     data = {
         "width": w, "height": h, "hfov_deg": cfg["camera"]["hfov_deg"],
         "runway_corners_ecef": [list(map(float, frame.ecef0 + frame.R.T @ c)) for c in corners],
+        "scene": scene_info(cfg),
+        "lights": [dict({k: v for k, v in l.items() if k in ("color", "kind", "angle_deg")},
+                        pos=[round(float(x), 3) for x in frame.ecef0 + frame.R.T @ q],
+                        up=[round(float(x), 6) for x in frame.R.T @ np.array([0.0, 0.0, 1.0])])
+                   for l, q in zip(lights, lights_enu(lights, cfg["runway"]))],
         "frames": frames_out,
     }
     (out / "cesium_poses.json").write_text(json.dumps(data), encoding="utf-8")

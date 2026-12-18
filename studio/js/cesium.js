@@ -18,11 +18,21 @@ const recall = (k) => { try { return localStorage.getItem("studio." + k); } catc
 const status = (t) => { $("czStatus").textContent = t || ""; };
 const rlog = (m) => { const l = $("rLog"); l.textContent += m + "\n"; l.scrollTop = l.scrollHeight; };
 
-function loadCesiumLib() {
-  if (window.Cesium) return Promise.resolve(window.Cesium);
+let cssReady = null;
+function loadCesiumCss() {
+  // the viewer must be created with Cesium's CSS applied, or its canvas gets the wrong size
+  if (!cssReady) cssReady = new Promise((resolve) => {
+    const l = el("link", { rel: "stylesheet", href: CDN + "Widgets/widgets.css" });
+    l.onload = () => resolve(); l.onerror = () => resolve();
+    document.head.append(l);
+  });
+  return cssReady;
+}
+async function loadCesiumLib() {
+  await loadCesiumCss();
+  if (window.Cesium) return window.Cesium;
   return new Promise((resolve, reject) => {
     window.CESIUM_BASE_URL = CDN;
-    document.head.append(el("link", { rel: "stylesheet", href: CDN + "Widgets/widgets.css" }));
     const s = el("script", { src: CDN + "Cesium.js" });
     s.onload = () => resolve(window.Cesium);
     s.onerror = () => reject(new Error("Could not download CesiumJS from cdn.jsdelivr.net (connection, proxy or ad blocker?)"));
@@ -40,10 +50,10 @@ const tsOpts = (sse) => ({
 export async function initViewer() {
   const src = $("czSource").value, key = $("czKey").value.trim();
   store("src", src); store("key_" + src, key);
-  store("sse", $("czSse").value); store("time", $("czTime").value);
+  store("sse", $("czSse").value);
   if (!key) { toast("Paste a Cesium ion token or Google API key first.", "warn"); $("czKey").focus(); return; }
   try { Cesium = await loadCesiumLib(); } catch (e) { toast(e.message, "err", 6000); return; }
-  if (viewer) { stopPicking(); viewer.destroy(); viewer = null; tileset = null; cornerEntities = []; }
+  if (viewer) { stopPicking(); viewer.destroy(); viewer = null; tileset = null; cornerEntities = []; lightsPrim = null; lightsFor = null; nightShader = null; }
   const opts = {
     baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
     navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
@@ -84,7 +94,6 @@ export async function initViewer() {
   if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
   if (viewer.scene.sun) viewer.scene.sun.show = false;
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#a9c8e8");
-  try { viewer.clock.currentTime = Cesium.JulianDate.fromIso8601($("czTime").value); } catch (e) { toast("Invalid UTC time", "warn"); }
   viewer.camera.frustum.near = 0.5;
   viewer.camera.percentageChanged = 0.001;
   const moved = () => { if (posedAt && Cesium.Cartesian3.distance(posedAt, viewer.camera.positionWC) > 0.05) clearOverlay(); };
@@ -110,6 +119,7 @@ async function applyMode() {
   const sc = $("czScale");
   if (mode === "pick" || !poses) {
     sc.style.width = "100%"; sc.style.height = "100%"; sc.style.transform = "";
+    applyScene(null);   // always daylight while marking corners
     if (viewer) {
       viewer.resolutionScale = 1.0; viewer.resize();
       viewer.scene.screenSpaceCameraController.enableInputs = true;
@@ -132,6 +142,7 @@ async function applyMode() {
   if (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height)
     rlog(`WARNING: buffer ${viewer.canvas.width}x${viewer.canvas.height} does not match ${poses.width}x${poses.height}; labels will not line up. Set the browser zoom to 100%.`);
   viewer.scene.screenSpaceCameraController.enableInputs = false;
+  applyScene(poses.scene || null);
   $("btnRender").disabled = rendering; $("rSlider").disabled = false;
   showFrame(+$("rSlider").value);
 }
@@ -176,10 +187,121 @@ export async function loadPoses(force = false) {
 }
 on("status", () => { if (mode === "pose" && state.status && state.status.planned_frames !== (poses ? poses.frames.length : 0)) loadPoses(true).then(applyMode); });
 
+// ---------- time of day: scenery darkening, sky, stars, bloom and airport lights ----------
+let nightShader = null, lightsPrim = null, lightsFor = null, papiPts = [], sceneT0 = null, curScene = null;
+const LIGHT_CSS = { white: "#fff4d6", yellow: "#ffcd50", green: "#3cff8c", red: "#ff3228", papi_white: "#fffaeb", papi_red: "#ff281e" };
+
+function makeNightShader() {
+  return new Cesium.CustomShader({
+    lightingModel: Cesium.LightingModel.UNLIT,     // photorealistic tiles carry baked daylight
+    uniforms: {
+      u_exposure: { type: Cesium.UniformType.FLOAT, value: 1.0 },
+      u_saturation: { type: Cesium.UniformType.FLOAT, value: 1.0 },
+      u_tint: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(1, 1, 1) },
+    },
+    fragmentShaderText: `
+      void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+        vec3 c = material.diffuse;
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        material.diffuse = mix(vec3(l), c, u_saturation) * u_tint * u_exposure;
+      }`,
+  });
+}
+
+// scene = poses.scene (from approach_gen.py) or null for the plain daylight look used to mark corners
+function applyScene(scene) {
+  curScene = scene;
+  if (!viewer) return;
+  const pal = scene ? scene.palette : null, sc = viewer.scene;
+  sceneT0 = scene ? Cesium.JulianDate.fromIso8601(scene.time_utc) : null;
+  viewer.clock.currentTime = sceneT0 || Cesium.JulianDate.fromIso8601("2026-06-15T12:00:00Z");
+  // scenery
+  if (tileset) {
+    if (pal && pal.exposure < 0.999) {
+      if (!nightShader) nightShader = makeNightShader();
+      nightShader.setUniform("u_exposure", pal.exposure);
+      nightShader.setUniform("u_saturation", pal.saturation);
+      nightShader.setUniform("u_tint", new Cesium.Cartesian3(...pal.tint));
+      tileset.customShader = nightShader;
+    } else tileset.customShader = undefined;
+  }
+  if (sc.globe && sc.globe.show) {
+    sc.globe.enableLighting = false;                // the palette sets the brightness, like for the tiles
+    const layer = viewer.imageryLayers.length ? viewer.imageryLayers.get(0) : null;
+    if (layer) { layer.brightness = pal ? pal.exposure : 1; layer.saturation = pal ? pal.saturation : 1; }
+  }
+  // sky: atmosphere follows the sun, stars at night, background from the palette
+  if (sc.atmosphere && Cesium.DynamicAtmosphereLightingType)
+    sc.atmosphere.dynamicLighting = pal ? Cesium.DynamicAtmosphereLightingType.SUNLIGHT : Cesium.DynamicAtmosphereLightingType.NONE;
+  if (sc.skyAtmosphere) sc.skyAtmosphere.brightnessShift = pal ? Math.min(0, pal.exposure - 1) * 0.6 : 0;
+  if (sc.skyBox) sc.skyBox.show = !!(pal && pal.stars);
+  sc.backgroundColor = Cesium.Color.fromBytes(...(pal ? pal.sky_top : [169, 200, 232]), 255);
+  if (sc.moon) sc.moon.show = !!(pal && pal.stars);
+  // bloom makes the lights glow at night
+  const bloom = sc.postProcessStages.bloom;
+  bloom.enabled = !!(pal && pal.bloom && scene.lights_on);
+  if (bloom.enabled) Object.assign(bloom.uniforms, { glowOnly: false, contrast: 128, brightness: -0.35, delta: 1.0, sigma: 2.2, stepSize: 1.0 });
+  // airport lights
+  buildLights();
+  if (lightsPrim) lightsPrim.show = !!(scene && scene.lights_on);
+  sc.requestRender();
+}
+
+function buildLights() {
+  if (!viewer || !poses || !poses.lights || lightsFor === poses) return;
+  if (lightsPrim) viewer.scene.primitives.remove(lightsPrim);
+  lightsPrim = viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+  lightsFor = poses; papiPts = [];
+  const k = (poses.scene && poses.scene.light_intensity) || 1;
+  const approach = [];
+  for (const L of poses.lights) {
+    const pt = lightsPrim.add({
+      position: new Cesium.Cartesian3(...L.pos), color: Cesium.Color.fromCssColorString(LIGHT_CSS[L.color] || "#fff"),
+      pixelSize: (L.kind === "papi" ? 7 : 5) * k, scaleByDistance: new Cesium.NearFarScalar(40, 1.6, 6000, 0.3),
+    });
+    if (L.kind === "papi") papiPts.push({ pt, L });
+    if (L.kind === "approach") approach.push(pt);
+  }
+  clampApproachLights(approach);
+}
+
+// approach lights are planned on the threshold plane: put them on the real ground/buildings
+async function clampApproachLights(pts) {
+  if (!pts.length) return;
+  const pos = pts.map(p => p.position.clone());
+  try {
+    let out;
+    if (tileset) out = await viewer.scene.clampToHeightMostDetailed(pos, [lightsPrim], 0.5);
+    else if (viewer.terrainProvider) {
+      const carto = pos.map(p => Cesium.Cartographic.fromCartesian(p));
+      out = (await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, carto)).map(c => Cesium.Cartographic.toCartesian(c));
+    }
+    let n = 0;
+    (out || []).forEach((p, i) => {
+      if (!p) return;
+      const c = Cesium.Cartographic.fromCartesian(p); c.height += 0.4;
+      pts[i].position = Cesium.Cartographic.toCartesian(c); n++;
+    });
+    if (n) rlog(`Approach lights placed on the ground (${n}/${pts.length}).`);
+  } catch (e) { rlog("Could not place the approach lights on the ground: " + (e.message || e)); }
+}
+
+// PAPI: each unit is white seen from above its angle, red below
+function updatePapi(camPos) {
+  for (const { pt, L } of papiPts) {
+    const P = new Cesium.Cartesian3(...L.pos), up = new Cesium.Cartesian3(...L.up);
+    const d = Cesium.Cartesian3.subtract(camPos, P, new Cesium.Cartesian3());
+    const ang = Cesium.Math.toDegrees(Math.asin(Cesium.Cartesian3.dot(d, up) / Cesium.Cartesian3.magnitude(d)));
+    pt.color = Cesium.Color.fromCssColorString(LIGHT_CSS[ang >= L.angle_deg ? "papi_white" : "papi_red"]);
+  }
+}
+
 // ---------- overlay / poses ----------
 function clearOverlay() { const ov = $("czOverlay"); ov.getContext("2d").clearRect(0, 0, ov.width, ov.height); posedAt = null; }
 
 function setPose(f) {
+  if (sceneT0) viewer.clock.currentTime = Cesium.JulianDate.addSeconds(sceneT0, f.t || 0, new Cesium.JulianDate());
+  updatePapi(new Cesium.Cartesian3(...f.pos));
   viewer.camera.setView({
     destination: new Cesium.Cartesian3(...f.pos),
     orientation: { direction: new Cesium.Cartesian3(...f.dir), up: new Cesium.Cartesian3(...f.up) },
@@ -399,8 +521,7 @@ export function initCesium() {
   $("czSource").value = recall("src") || "ion-google";
   $("czKey").value = recall("key_" + $("czSource").value) || "";
   $("czSse").value = recall("sse") || 16;
-  $("czTime").value = recall("time") || $("czTime").value;
-  $("czGoto").value = recall("goto") || $("czGoto").value;
+    $("czGoto").value = recall("goto") || $("czGoto").value;
   $("czSource").addEventListener("change", () => { $("czKey").value = recall("key_" + $("czSource").value) || ""; });
   $("czLoad").onclick = initViewer;
   $("czGotoBtn").onclick = gotoLatLon;

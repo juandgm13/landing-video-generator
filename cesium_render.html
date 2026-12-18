@@ -126,6 +126,8 @@ async function loadRun() {
     const n = poses.frames.length;
     $("slider").max = n - 1; $("to").value = n - 1; $("to").max = n - 1;
     log(`Poses: ${n} frames, ${poses.width}x${poses.height}, HFOV ${poses.hfov_deg}°`);
+    // the render time now comes from the config (scene.time_utc); night effects are in studio.py only
+    if (poses.scene && poses.scene.time_utc) $("time").value = poses.scene.time_utc;
   } catch (e) {
     log("No cesium_poses.json yet: corner marking mode only.");
   }

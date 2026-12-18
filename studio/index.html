@@ -24,7 +24,7 @@
     <li data-step="run"><span class="dot">1</span><div><b>Run</b><small id="st-run">Create or open</small></div></li>
     <li data-step="runway"><span class="dot">2</span><div><b>Runway</b><small id="st-runway">Corners or manual</small></div></li>
     <li data-step="trajectory"><span class="dot">3</span><div><b>Trajectory</b><small id="st-trajectory">Path and deviations</small></div></li>
-    <li data-step="camera"><span class="dot">4</span><div><b>Camera</b><small id="st-camera">FOV and image size</small></div></li>
+    <li data-step="camera"><span class="dot">4</span><div><b>Camera &amp; time</b><small id="st-camera">FOV, size, time of day</small></div></li>
     <li data-step="plan"><span class="dot">5</span><div><b>Plan &amp; preview</b><small id="st-plan">Labels and poses</small></div></li>
     <li data-step="render"><span class="dot">6</span><div><b>Render</b><small id="st-render">CesiumJS frames</small></div></li>
     <li data-step="output"><span class="dot">7</span><div><b>Overlay &amp; video</b><small id="st-output">Check and encode</small></div></li>
@@ -246,7 +246,6 @@
       </select>
       <input id="czKey" type="password" placeholder="Cesium ion token / Google API key" autocomplete="off">
       <label class="inline" title="Screen space error: lower = sharper but many more tiles">SSE <input id="czSse" type="number" value="16" min="1" max="32" step="1"></label>
-      <label class="inline" title="UTC time (lighting)">UTC <input id="czTime" type="text" value="2026-06-15T10:00:00Z"></label>
       <button id="czLoad" class="btn primary small">Load</button>
     </div>
     <div class="cz-tools" id="czPickTools">
