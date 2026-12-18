@@ -31,7 +31,7 @@ python serve_capture.py --run runs/cesium_01
    **1 threshold-left, 2 threshold-right, 3 far-right, 4 far-left**.
    For the far corners you will need to move to the other end of the runway.
    If you miss one, press **Undo**.
-6. Press **Copy JSON** and paste the `corners_llh` list into `cesium_test.json`, replacing the existing value.
+6. Press **Copy JSON** and paste the `corners_llh` list into `cesium_test.json`, replacing `null`.
 7. Stop the server (Ctrl+C).
 
 > Mark the corners with the same source you will render with. Google 3D Tiles heights and
