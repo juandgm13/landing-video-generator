@@ -80,7 +80,8 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
   (longer periods = smoother motion). All noise fades out by touchdown.
 - Touchdown and rollout: `flare_height_m`, `flare_float_m`, `eye_height_m` (camera height on the ground),
   `rollout_m` (0 = end at touchdown) and `rollout_end_speed_mps`.
-- Sharper images: lower *Quality (SSE)* to 2 (slower). To go faster, raise it to 8.
+- Sharpness: *Quality (SSE)* defaults to 16 (Cesium's default). Lower values are sharper but request
+  many more tiles; below 8, low near-level views (approach / rollout) can take minutes per frame.
 - Time of day: *UTC time* field. Mostly affects World Terrain; in Google 3D Tiles
   lighting is baked into the textures.
 - Attribution: if you publish images generated with Google or Cesium data, include their
@@ -97,3 +98,7 @@ and run `python approach_gen.py --help` for details.
 - **Shifted labels**: the browser zoom is not at 100% or there is a buffer warning in the log.
 - **Blurry frames or holes**: tile loading did not finish (the log counts *timeouts*).
   Reduce network usage from other apps or re-render those frames.
+- **Stuck on "Loading tiles… N pending"**: the view requests more tiles than can load in time.
+  Raise *Quality (SSE)* (16 is a safe start) and press *Load* again. The status shows whether the
+  pending count is going down (↓), flat (=) or up (↑). *Tile request failed* lines in the log point
+  to a token, asset-access or quota problem; a *tile cache full* warning means GPU memory is the limit.

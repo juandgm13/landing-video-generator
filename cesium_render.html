@@ -43,9 +43,11 @@
       </select>
       <label>Token / key <input id="key" type="password" placeholder="Cesium ion token or Google API key"></label>
       <div class="row">
-        <label>Quality (SSE) <input id="sse" type="number" value="4" min="1" max="16" step="1"></label>
+        <label>Quality (SSE) <input id="sse" type="number" value="16" min="1" max="16" step="1"></label>
         <label>UTC time <input id="time" type="text" value="2026-06-15T10:00:00Z"></label>
       </div>
+      <div class="muted">SSE: lower = sharper but many more tiles. 16 is Cesium's default; values below 8
+        can make low, near-level views (approach / rollout) take minutes per frame.</div>
       <button id="btnLoad">Load</button>
     </fieldset>
 
@@ -94,10 +96,14 @@ const $ = (id) => document.getElementById(id);
 const log = (m) => { const el = $("log"); el.textContent += m + "\n"; el.scrollTop = el.scrollHeight; };
 
 let viewer = null, tileset = null, poses = null, labels = null, tilesPending = 0;
+let allLoadedSeq = 0, tileFailures = 0, memWarned = false;
 const tsOpts = (sse) => ({
   showCreditsOnScreen: true, maximumScreenSpaceError: sse,
-  cacheBytes: 2 * 1024 ** 3, maximumCacheOverflowBytes: 1024 ** 3,  // large cache: avoid re-downloading
-  foveatedScreenSpaceError: false,
+  // cache must fit in GPU memory: if the selected tiles do not fit, tiles are evicted and
+  // requested again in a loop and loading never finishes
+  cacheBytes: 1024 ** 3, maximumCacheOverflowBytes: 512 * 1024 ** 2,
+  dynamicScreenSpaceError: true,    // less detail towards the horizon (near-level camera)
+  foveatedScreenSpaceError: false,  // load the whole view, not only the center, before capturing
 });
 function status(t) { $("status").textContent = t; }
 let picking = false, picked = [], pickHandler = null, stopFlag = false;
@@ -166,7 +172,14 @@ async function initViewer() {
         : await Cesium.Cesium3DTileset.fromIonAssetId(2275207,
             tsOpts(sse));
       viewer.scene.primitives.add(tileset);
+      tilesPending = 0; allLoadedSeq = 0; tileFailures = 0; memWarned = false;
       tileset.loadProgress.addEventListener((pending, processing) => { tilesPending = pending + processing; });
+      tileset.allTilesLoaded.addEventListener(() => { allLoadedSeq++; });
+      tileset.tileFailed.addEventListener((err) => {
+        tileFailures++;
+        if (tileFailures <= 5) log(`Tile request failed: ${err.message || err} (${err.url || "no url"})`);
+        if (tileFailures === 5) log("More tile failures are not shown. Check the token, the ion asset access and the quota.");
+      });
       // Without a globe there is no atmosphere by default: blue sky instead of stars
       viewer.scene.skyAtmosphere.show = true;
     }
@@ -223,16 +236,32 @@ function setPose(f) {
 
 function waitTiles(timeoutMs = 30000, stableFrames = 6) {
   return new Promise((resolve) => {
-    const t0 = performance.now(); let stable = 0;
+    const t0 = performance.now(), seq0 = allLoadedSeq; let stable = 0;
+    let lastSample = t0, lastPending = tilesPending, trend = "";
     const tick = () => {
       viewer.scene.requestRender();
-      const ok = (tileset ? tileset.tilesLoaded : true) &&
-                 (viewer.scene.globe && viewer.scene.globe.show ? viewer.scene.globe.tilesLoaded : true);
+      const now = performance.now();
+      const tsOk = tileset ? (tileset.tilesLoaded || (allLoadedSeq > seq0 && tilesPending === 0)) : true;
+      const ok = tsOk && (viewer.scene.globe && viewer.scene.globe.show ? viewer.scene.globe.tilesLoaded : true);
       stable = ok ? stable + 1 : 0;
+      if (now - lastSample > 2000) {   // pending trend over the last ~2 s
+        trend = tilesPending < lastPending ? " ↓" : tilesPending > lastPending ? " ↑" : " =";
+        lastPending = tilesPending; lastSample = now;
+      }
+      if (tileset && !memWarned && tileset.memoryAdjustedScreenSpaceError > tileset.maximumScreenSpaceError + 0.01) {
+        memWarned = true;
+        log(`WARNING: tile cache full (${(tileset.totalMemoryUsageInBytes / 1024 ** 2).toFixed(0)} MB); ` +
+            `Cesium is lowering detail. Raise the SSE value if loading stalls.`);
+      }
       status(ok ? "Tiles loaded" :
-        `Loading tiles… ${tilesPending} pending (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+        `Loading tiles… ${tilesPending} pending${trend} (${((now - t0) / 1000).toFixed(0)} s)` +
+        (tileFailures ? `, ${tileFailures} failed` : ""));
       if (stable >= stableFrames) return resolve(true);
-      if (performance.now() - t0 > timeoutMs) return resolve(false);
+      if (now - t0 > timeoutMs) {
+        log(`Tile loading timed out after ${(timeoutMs / 1000).toFixed(0)} s with ${tilesPending} pending` +
+            (tileFailures ? ` and ${tileFailures} failed requests` : "") + ". Try a higher SSE value.");
+        return resolve(false);
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
