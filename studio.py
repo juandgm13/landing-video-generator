@@ -222,6 +222,7 @@ def run_status(name):
         "videos": {p.name: {"size": p.stat().st_size, "mtime": p.stat().st_mtime}
                    for p in sorted(d.glob("*.mp4"))},
         "thumbnail": thumb,
+        "plan_mtime": mt(d / "cesium_poses.json"),     # lets the page notice a re-plan
         "jobs": [j.info() for j in JOBS.values() if j.run == name][-5:],
     }
 

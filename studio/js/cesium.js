@@ -209,16 +209,22 @@ function fitScale() {
 new ResizeObserver(() => fitScale()).observe(document.body);
 
 // ---------- run data ----------
+let posesMtime = null;   // plan_mtime of the loaded cesium_poses.json
+const CONDITION = { day: "Day", golden: "Golden hour", twilight: "Twilight", dusk: "Dusk", night: "Night" };
+const sceneText = (sc) => sc ? `${CONDITION[sc.light_condition] || sc.light_condition} (sun ${sc.sun_elevation_deg.toFixed(1)}°), lights ${sc.lights_on ? "on" : "off"}` : "";
+
 export async function loadPoses(force = false) {
   if (!state.run) return;
-  if (!force && posesRun === state.run && poses) return;
-  poses = null; labels = null; posesRun = state.run;
+  const mtime = state.status && state.status.name === state.run ? state.status.plan_mtime : null;
+  if (!force && posesRun === state.run && poses && mtime === posesMtime) return;
+  poses = null; labels = null; posesRun = state.run; posesMtime = mtime;
+  const v = "?v=" + (mtime || Date.now());
   try {
-    const r = await fetch(runUrl("cesium_poses.json"));
+    const r = await fetch(runUrl("cesium_poses.json") + v);
     if (r.ok) poses = await r.json();
   } catch (e) {}
   try {
-    const r = await fetch(runUrl("labels_plan.csv"));
+    const r = await fetch(runUrl("labels_plan.csv") + v);
     if (r.ok) {
       const lines = (await r.text()).trim().split(/\r?\n/), head = lines[0].split(",");
       labels = lines.slice(1).map(l => { const v = l.split(","); const o = {}; head.forEach((h, i) => o[h] = v[i]); return o; });
@@ -231,7 +237,8 @@ export async function loadPoses(force = false) {
     if (+$("rTo").value === 0 || +$("rTo").value > n - 1) $("rTo").value = n - 1;
     if (+$("rSlider").value > n - 1) $("rSlider").value = 0;
     setRangeFill($("rSlider"));
-    $("renderPoseInfo").textContent = `${n} frames · ${poses.width}×${poses.height} · HFOV ${poses.hfov_deg}°`;
+    $("renderPoseInfo").textContent = `${n} frames · ${poses.width}×${poses.height} · HFOV ${poses.hfov_deg}°` +
+      (poses.scene ? ` · ${sceneText(poses.scene)}` : "");
     $("rFrameLabel").textContent = `${+$("rSlider").value} / ${n - 1}` + labelText(+$("rSlider").value);
   } else {
     $("renderPoseInfo").textContent = "";
@@ -239,7 +246,16 @@ export async function loadPoses(force = false) {
   }
   updateRenderStats();
 }
-on("status", () => { if (mode === "pose" && state.status && state.status.planned_frames !== (poses ? poses.frames.length : 0)) loadPoses(true).then(applyMode); });
+// reload when the plan file changed (a re-plan keeps the frame count when only time, lights, camera… change)
+async function reloadIfReplanned() {
+  if (mode !== "pose" || rendering || !state.status || state.status.name !== state.run) return;
+  if (poses && state.status.plan_mtime === posesMtime) return;
+  const had = !!poses;
+  await loadPoses(true);
+  await applyMode();
+  if (had && poses) rlog(`Plan updated: reloaded poses (${sceneText(poses.scene) || "no scene"}).`);
+}
+on("status", reloadIfReplanned);
 
 // ---------- time of day: scenery darkening, sky, stars, bloom and airport lights ----------
 let nightShader = null, lightsPrim = null, lightsFor = null, papiPts = [], sceneT0 = null, curScene = null;
