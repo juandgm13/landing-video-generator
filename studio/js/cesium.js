@@ -379,7 +379,7 @@ async function showFrame(i) {
   if (!viewer || mode !== "pose" || rendering) return;
   const seq = ++showSeq;
   setPose(poses.frames[i]);
-  await waitTiles(15000, 3);
+  await waitTiles(Math.max(5, +$("rTimeout").value || 60) * 1000, 3);   // same limit as the batch render
   if (seq !== showSeq || rendering) return;
   drawOverlay(i);
   posedAt = Cesium.Cartesian3.clone(viewer.camera.positionWC);
