@@ -19,7 +19,7 @@ from exactly the planned camera pose, so the labels match the rendered images.
 | File | Role |
 |------|------|
 | `approach_gen.py` | CLI. Modes: `plan` (trajectory + labels + `cesium_poses.json`), `overlay`, `video`, and MSFS-only `read` / `capture` (SimConnect, Windows). Holds the default `CONFIG`. |
-| `studio.py` | Approach Studio server (stdlib only): serves `studio/`, a JSON API (`/api/defaults`, `/api/simulate`, `/api/frame`, `/api/sun_presets`, `/api/runs`, `/api/configs`, `/api/jobs` with SSE log), run files under `/runs/<run>/` (with HTTP Range) and saves POSTed frames. Jobs run `approach_gen.py` as a subprocess with the same CLI arguments. |
+| `studio.py` | Approach Studio server (stdlib only): serves `studio/`, a JSON API (`/api/defaults`, `/api/simulate`, `/api/frame`, `/api/sun_presets`, `/api/gpu` (GPU name and memory, sizes the tile cache), `/api/runs`, `/api/configs`, `/api/jobs` with SSE log), run files under `/runs/<run>/` (with HTTP Range) and saves POSTed frames. Jobs run `approach_gen.py` as a subprocess with the same CLI arguments. |
 | `studio/` | Studio web UI: `index.html`, `studio.css` and ES modules in `js/` (no build step): `core.js` (API, state, undo, autosave), `forms.js` (parameter schema), `charts.js` + `trajectory.js` (profile, top view, attitude, camera view), `cesium.js` (corner marking and batch render), `app.js` (steps, runs, jobs). |
 | `configs/` | Configs saved from the studio (same keys as `CONFIG`). |
 | `serve_capture.py` | Classic flow. Local HTTP server: serves `cesium_render.html`, exposes the run folder under `/run/`, saves POSTed frames to `<run>/cesium_frames/`. |

@@ -246,6 +246,8 @@
       </select>
       <input id="czKey" type="password" placeholder="Cesium ion token / Google API key" autocomplete="off">
       <label class="inline" title="Screen space error: lower = sharper but many more tiles">SSE <input id="czSse" type="number" value="16" min="1" max="32" step="1"></label>
+      <label class="inline" id="czCacheLbl" title="GPU memory for 3D tiles">GPU cache <input id="czCache" type="number" min="512" step="256"> MB</label>
+      <button id="czCacheAuto" class="btn ghost small" title="Use the size detected for this GPU">Auto</button>
       <button id="czLoad" class="btn primary small">Load</button>
     </div>
     <div class="cz-tools" id="czPickTools">

@@ -108,6 +108,10 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
   `rollout_m` (0 = end at touchdown) and `rollout_end_speed_mps`.
 - Sharpness: *Quality (SSE)* defaults to 16 (Cesium's default). Lower values are sharper but request
   many more tiles; below 8, low near-level views (approach / rollout) can take minutes per frame.
+- GPU cache (studio, Cesium bar): GPU memory for the 3D tiles. `studio.py` detects the installed GPU
+  (Windows registry, `nvidia-smi` or Linux sysfs) and the page uses half of the memory of the GPU the
+  browser renders with (1536 MB if none is detected or it is an integrated GPU). It can be raised up to
+  90 % of the GPU memory; *Auto* goes back to the detected value. The render stats show the tile memory in use.
 - Time of day: `scene.time_utc` in the config (studio: *Camera & time*). The sun elevation at the
   runway sets the look: `day` (> 6°), `golden` (0–6°), `twilight` (0 to −6°), `dusk` (−6 to −12°) and
   `night` (< −12°). Google 3D Tiles have daylight baked into their textures, so the studio darkens and
@@ -137,3 +141,7 @@ and run `python approach_gen.py --help` for details.
   Raise *Quality (SSE)* (16 is a safe start) and press *Load* again. The status shows whether the
   pending count is going down (↓), flat (=) or up (↑). *Tile request failed* lines in the log point
   to a token, asset-access or quota problem; a *tile cache full* warning means GPU memory is the limit.
+- **"tile cache full … Cesium is lowering detail"** (studio): raise *GPU cache* in the Cesium bar; the
+  warning says how far it can go on your GPU. On laptops, make Chrome use the dedicated GPU (Windows
+  Settings → Display → Graphics) or the integrated GPU's small cache is used. If the browser reports
+  that the GPU ran out of memory (WebGL context lost), lower *GPU cache* and press *Load*.

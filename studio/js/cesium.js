@@ -40,10 +40,60 @@ async function loadCesiumLib() {
   });
 }
 
+// ---------- GPU tile cache: sized from the GPU detected by studio.py ----------
+const MB = 1024 ** 2, FALLBACK_CACHE_MB = 1536;
+let gpu = null, defaultCacheMb = FALLBACK_CACHE_MB, maxCacheMb = 16384;
+
+function browserRenderer() {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
+  } catch (e) { return ""; }
+}
+
+// GPU name in the browser's renderer string, e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x...) Direct3D11 ...)"
+function matchGpu(gpus, renderer) {
+  const norm = (t) => t.toLowerCase().replace(/\(r\)|\(tm\)|graphics|series|nvidia|amd|intel|radeon|geforce/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+  const r = " " + norm(renderer) + " ";
+  let best = null, score = 0;
+  for (const g of gpus) {
+    const toks = norm(g.name).split(" ").filter(t => t.length > 1);
+    const hit = toks.filter(t => r.includes(" " + t + " ")).length;
+    if (toks.length && hit / toks.length > score) { score = hit / toks.length; best = g; }
+  }
+  return score >= 0.5 ? best : null;
+}
+
+async function initGpu() {
+  let gpus = [];
+  try { gpus = (await api("gpu")).gpus || []; } catch (e) {}
+  const renderer = browserRenderer();
+  gpu = matchGpu(gpus, renderer) || gpus[0] || null;      // gpus come sorted by memory, largest first
+  if (gpu && gpu.vram_mb >= 3072) {
+    defaultCacheMb = Math.round(gpu.vram_mb / 2 / 256) * 256;   // at least half of the GPU memory
+    maxCacheMb = Math.floor(gpu.vram_mb * 0.9 / 256) * 256;
+  }
+  const inp = $("czCache");
+  inp.max = maxCacheMb;
+  inp.value = Math.min(maxCacheMb, +recall("cacheMb") || defaultCacheMb);
+  $("czCacheLbl").title = gpu
+    ? `${gpu.name} · ${(gpu.vram_mb / 1024).toFixed(gpu.vram_mb % 1024 ? 1 : 0)} GB → default ${defaultCacheMb} MB (half), up to ${maxCacheMb} MB`
+    : `GPU memory not detected → default ${FALLBACK_CACHE_MB} MB` + (renderer ? ` (${renderer})` : "");
+}
+
+const cacheMb = () => Math.max(512, Math.min(maxCacheMb, +$("czCache").value || defaultCacheMb));
+function applyCache() {
+  memWarned = false;
+  if (!tileset) return;
+  tileset.cacheBytes = cacheMb() * MB;
+  tileset.maximumCacheOverflowBytes = Math.round(cacheMb() * 0.25) * MB;
+}
+
 const tsOpts = (sse) => ({
   showCreditsOnScreen: true, maximumScreenSpaceError: sse,
   // the cache must fit in GPU memory, otherwise tiles are evicted and requested again in a loop
-  cacheBytes: 1024 ** 3, maximumCacheOverflowBytes: 512 * 1024 ** 2,
+  cacheBytes: cacheMb() * MB, maximumCacheOverflowBytes: Math.round(cacheMb() * 0.25) * MB,
   dynamicScreenSpaceError: true, foveatedScreenSpaceError: false,
 });
 
@@ -91,6 +141,10 @@ export async function initViewer() {
     status(""); toast("Error loading the source: " + e, "err", 7000); return;
   }
   viewer.clock.shouldAnimate = false;
+  viewer.canvas.addEventListener("webglcontextlost", () => {
+    rlog(`ERROR: the GPU ran out of memory (WebGL context lost). Lower "GPU cache" (now ${cacheMb()} MB) and press Load.`);
+    toast(`GPU ran out of memory: lower "GPU cache" and press Load.`, "err", 10000);
+  });
   if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
   if (viewer.scene.sun) viewer.scene.sun.show = false;
   viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#a9c8e8");
@@ -324,7 +378,9 @@ function waitTiles(timeoutMs = 30000, stableFrames = 6) {
       }
       if (tileset && !memWarned && tileset.memoryAdjustedScreenSpaceError > tileset.maximumScreenSpaceError + 0.01) {
         memWarned = true;
-        rlog(`WARNING: tile cache full (${(tileset.totalMemoryUsageInBytes / 1024 ** 2).toFixed(0)} MB); Cesium is lowering detail. Raise SSE if loading stalls.`);
+        const used = (tileset.totalMemoryUsageInBytes / MB).toFixed(0);
+        rlog(`WARNING: tile cache full (${used} of ${cacheMb()} MB); Cesium is lowering detail. ` +
+             (cacheMb() < maxCacheMb ? `Raise "GPU cache" (up to ${maxCacheMb} MB${gpu ? " on " + gpu.name : ""}).` : "Raise SSE if loading stalls."));
       }
       status(ok ? "" : `Loading tiles… ${tilesPending} pending${trend} (${((now - t0) / 1000).toFixed(0)} s)` + (tileFailures ? `, ${tileFailures} failed` : ""));
       if (stable >= stableFrames) return resolve(true);
@@ -390,6 +446,7 @@ function updateRenderStats(extra) {
   const total = poses ? poses.frames.length : 0;
   const saved = state.status?.frames?.cesium_frames || 0;
   const rows = [["Planned frames", total], ["Saved frames", saved]];
+  if (tileset) rows.push(["Tile memory", `${(tileset.totalMemoryUsageInBytes / MB).toFixed(0)} / ${cacheMb()} MB`]);
   if (extra) rows.push(...extra);
   $("rStats").innerHTML = rows.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
   if (!rendering) $("rBar").style.width = total ? `${(100 * saved / total).toFixed(1)}%` : "0";
@@ -521,6 +578,9 @@ export function initCesium() {
   $("czSource").value = recall("src") || "ion-google";
   $("czKey").value = recall("key_" + $("czSource").value) || "";
   $("czSse").value = recall("sse") || 16;
+  initGpu();
+  $("czCache").addEventListener("change", () => { $("czCache").value = cacheMb(); store("cacheMb", cacheMb()); applyCache(); updateRenderStats(); });
+  $("czCacheAuto").onclick = () => { $("czCache").value = defaultCacheMb; try { localStorage.removeItem("studio.cacheMb"); } catch (e) {} applyCache(); updateRenderStats(); };
     $("czGoto").value = recall("goto") || $("czGoto").value;
   $("czSource").addEventListener("change", () => { $("czKey").value = recall("key_" + $("czSource").value) || ""; });
   $("czLoad").onclick = initViewer;

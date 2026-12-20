@@ -18,6 +18,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -237,6 +238,116 @@ def list_runs():
     return sorted(out, key=lambda r: -r["modified"])
 
 
+# =============================================================================
+# GPU detection (to size the CesiumJS tile cache; browsers do not expose GPU memory)
+# =============================================================================
+DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+
+def _reg_int(value):
+    """Registry memory sizes come as REG_QWORD/REG_DWORD (int) or REG_BINARY (little-endian bytes)."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (bytes, bytearray)) and value:
+        return int.from_bytes(bytes(value[:8]), "little")
+    return None
+
+
+def _gpus_windows(winreg=None):
+    if winreg is None:
+        import winreg  # noqa: PLW0621 - Windows only
+    out = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DISPLAY_CLASS)
+    except OSError:
+        return out
+    k = 0
+    while True:
+        try:
+            sub = winreg.EnumKey(root, k)
+        except OSError:
+            break
+        k += 1
+        if not sub.isdigit():
+            continue
+        try:
+            key = winreg.OpenKey(root, sub)
+        except OSError:
+            continue
+        vals = {}
+        for name in ("DriverDesc", "HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
+            try:
+                vals[name] = winreg.QueryValueEx(key, name)[0]
+            except OSError:
+                pass
+        mem = _reg_int(vals.get("HardwareInformation.qwMemorySize")) or _reg_int(vals.get("HardwareInformation.MemorySize"))
+        if vals.get("DriverDesc") and mem:
+            out.append({"name": str(vals["DriverDesc"]).strip(), "vram_mb": int(mem // 2 ** 20), "source": "registry"})
+    return out
+
+
+def _parse_nvidia_smi(text):
+    out = []
+    for line in text.strip().splitlines():
+        parts = [x.strip() for x in line.rsplit(",", 1)]
+        if len(parts) == 2 and parts[1].replace(".", "", 1).isdigit():
+            out.append({"name": parts[0], "vram_mb": int(float(parts[1])), "source": "nvidia-smi"})
+    return out
+
+
+def _gpus_nvidia_smi():
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return []
+    try:
+        r = subprocess.run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=3)
+        return _parse_nvidia_smi(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def _gpus_linux_drm():
+    out = []
+    for f in sorted(Path("/sys/class/drm").glob("card*/device/mem_info_vram_total")):
+        try:
+            mem = int(f.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        name = "GPU " + f.parent.parent.name
+        try:
+            name = (f.parent / "product_name").read_text().strip() or name
+        except OSError:
+            pass
+        out.append({"name": name, "vram_mb": mem // 2 ** 20, "source": "sysfs"})
+    return out
+
+
+_GPU_CACHE = None
+
+
+def detect_gpus():
+    """Installed GPUs with their dedicated memory, best effort, stdlib only. Cached."""
+    global _GPU_CACHE
+    if _GPU_CACHE is None:
+        found = []
+        if sys.platform == "win32":
+            try:
+                found += _gpus_windows()
+            except Exception:   # noqa: BLE001 - detection must never break the studio
+                pass
+        found += _gpus_nvidia_smi()
+        if sys.platform.startswith("linux"):
+            found += _gpus_linux_drm()
+        best = {}
+        for g in found:                  # same GPU from several sources: keep the largest figure
+            key = g["name"].lower()
+            if key not in best or g["vram_mb"] > best[key]["vram_mb"]:
+                best[key] = g
+        _GPU_CACHE = sorted(best.values(), key=lambda g: -g["vram_mb"])
+    return _GPU_CACHE
+
+
 def list_configs():
     items = []
     for p in sorted(HERE.glob("*.json")):
@@ -336,6 +447,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---- API ----
     def _api(self, method, parts, query):
         head = parts[0]
+        if head == "gpu" and method == "GET":
+            return self._json({"gpus": detect_gpus()})
         if head == "defaults" and method == "GET":
             return self._json({"config": approach_gen.CONFIG, "platform": sys.platform,
                                "modes": sorted(MODES)})
