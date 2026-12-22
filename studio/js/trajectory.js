@@ -239,6 +239,15 @@ function drawCam(ctx, w, h) {
   }
   // runway lights (projected by the server for the frame under the cursor)
   const lit = sim.scene && sim.scene.lights_on;
+  if (lit && lightCache.i === c.i && lightCache.key === simKey && lightCache.env) {
+    const E = lightCache.env, k = sim.scene.light_intensity || 1;     // city, street and OSM airport lights
+    for (let j = 0; j < E.u.length; j++) {
+      const [px, py] = P([E.u[j], E.v[j]]);
+      ctx.fillStyle = E.palette[E.c[j]];
+      if (E.near[j]) { ctx.beginPath(); ctx.arc(px, py, Math.max(0.7, 1.1 * k * s * 2), 0, 7); ctx.fill(); }
+      else ctx.fillRect(px, py, 1, 1);
+    }
+  }
   if (lit && lightCache.i === c.i && lightCache.key === simKey) {
     const LC = { white: "255,244,214", yellow: "255,205,80", green: "60,255,140", red: "255,50,40", papi_white: "255,250,235", papi_red: "255,40,30" };
     const k = sim.scene.light_intensity || 1, night = !pal || pal.bloom;
@@ -282,7 +291,7 @@ async function fetchLights() {
   const key = simKey;
   try {
     const r = await api("frame", { method: "POST", body: { config: state.config, i: c.i } });
-    if (key === simKey) { lightCache = { i: r.i, key, lights: r.lights }; surfaces.cam.invalidate(); }
+    if (key === simKey) { lightCache = { i: r.i, key, lights: r.lights, env: r.env }; surfaces.cam.invalidate(); }
   } catch (e) { /* the thumbnail just shows no lights */ }
   finally { lightBusy = false; if (lightWanted) { lightWanted = false; fetchLights(); } }
 }

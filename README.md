@@ -117,13 +117,31 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
   `night` (< −12°). Google 3D Tiles have daylight baked into their textures, so the studio darkens and
   tints the scenery (`night_exposure`), makes the sky follow the sun, shows stars and adds glow at night.
   The classic `cesium_render.html` page only takes the time from the run and does not apply these effects.
-- Airport lights: `scene.lights` (`auto` turns them on when the sun is below about 1°), `approach_lights`
-  (`full` = approach lights with red side rows and touchdown-zone lights, `simple`, `none`), `papi` and
-  `light_intensity`. Edge (yellow in the last 600 m), threshold (green), end (red) and centerline lights are
-  built from the runway geometry in a simplified ICAO style; they are for realism, not a certified layout.
-  The PAPI shows white/red per unit according to the camera's angle, so it matches the glide path deviation.
-  Approach lights are placed on the 3D ground when the render loads.
-- Attribution: if you publish images generated with Google or Cesium data, include their
+- Airport lights: `scene.lights` (`auto` turns all lights on when the sun is below about 1°) and
+  `scene.airport_lights`:
+  - `generated` (default): lights of the landing runway built from its corners in a simplified ICAO style:
+    edge (yellow in the last 600 m), threshold (green, with wing bars), end (red), centerline, approach lights
+    (`approach_lights`: `full` with red side rows and touchdown-zone lights, `simple`, `none`). For realism,
+    not a certified layout.
+  - `osm`: the real airport from OpenStreetMap. Lights mapped individually in OSM (taxiway centre/edge, runway
+    centre/edge, thresholds, approach lights, with their colour and direction) are used as they are; runways and
+    taxiways without mapped lights get generated lights; aprons get floodlight masts; a mapped PAPI is used.
+    If OSM already maps the landing runway's lights, they replace the generated ones.
+  - `none`.
+  `papi`: `left`, `right`, `both` or `none` (4 units per side at the aim point; white/red per unit according to
+  the camera's angle, so it matches the glide path deviation). `light_intensity` scales all lights.
+- City and street lights: `scene.environment` with two free, worldwide sources (studio: *Camera & time* →
+  *Lighting*). Both are downloaded by `plan` (internet needed once) and cached in `cache/`:
+  - `osm`: street lamps along the roads (OpenStreetMap, within `radius_km`, default 8 km), mapped street lamps,
+    terminal glow and, on the Google 3D Tiles, light pools on streets and aprons (`env_lightmap.jpg`).
+  - `night_lights`: distant city lights from NASA Black Marble (VIIRS, 500 m) out to 25 km, and a soft glow.
+  Files written by `plan`: `env_lights.bin` (points as lat/lon offsets + height above ground) and
+  `env_lightmap.jpg`. With a Cesium ion source the points are placed on Cesium World Terrain; with the
+  "Google Map Tiles API" source (no ion token) they stay at the threshold elevation.
+  Licences: OpenStreetMap data is ODbL ("© OpenStreetMap contributors", shown in the viewer credits); the public
+  Overpass servers are free for fair use, which is why each area is downloaded once and cached. NASA Black
+  Marble imagery comes from NASA GIBS, free and without a key ("NASA Black Marble").
+- Attribution: if you publish images generated with Google, Cesium, OpenStreetMap or NASA data, include their
   credits (the ones shown at the bottom of the viewer).
 
 ## MSFS mode (optional)

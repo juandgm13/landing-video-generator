@@ -100,7 +100,11 @@ CONFIG = {
         "time_utc": "2026-06-15T10:00:00Z",  # render time at the first frame (advances with the video)
         "lights": "auto",           # runway lights: auto (sun below ~1°) | on | off
         "approach_lights": "full",  # full (approach lights + touchdown zone) | simple | none
-        "papi": True,               # 4-unit PAPI on the left side at the aim point
+        "airport_lights": "generated",  # generated (from the corners) | osm (whole airport from OpenStreetMap) | none
+        "papi": "left",             # 4-unit PAPI at the aim point: left | right | both | none
+        # City, street and airport lights from free worldwide data (downloaded by "plan", cached in cache/):
+        # osm = OpenStreetMap streets/airport, night_lights = NASA Black Marble city glow
+        "environment": {"osm": False, "night_lights": False, "radius_km": 8, "max_points": 150000},
         "light_intensity": 1.0,     # size/brightness factor of the lights
         "night_exposure": 0.12,     # brightness of the 3D scenery at night (1 = daylight)
     },
@@ -595,52 +599,149 @@ LIGHT_RGB = {"white": (255, 244, 214), "yellow": (255, 205, 80), "green": (60, 2
              "red": (255, 50, 40), "papi_white": (255, 250, 235), "papi_red": (255, 40, 30)}
 
 
-def runway_lights(cfg, rw):
-    """Simplified ICAO-style airport lighting in runway coordinates: list of
-    {"x" (m past the threshold), "y" (m right of the centerline), "z" (m up), "color", "kind"}.
-    PAPI units carry "angle_deg": white when seen from above that angle, red below."""
-    sc = cfg.get("scene", {})
-    if sc.get("lights", "auto") == "off":
-        return []
-    L, W = rw["length_m"], rw["width_m"]
-    z = lambda x: float(runway_surface_up(np.array(x), rw)) + 0.3
+LIGHT_HEIGHT_M = 0.6   # elevated fixtures: high enough not to be swallowed by the noisy 3D mesh
+
+
+def runway_light_set(L, W, z, approach="full", landing=True, tdz=True):
+    """Simplified ICAO-style lights of one runway in its own coordinates (x along, y right, z up):
+    edge (white, yellow in the last 600 m), threshold (green, with wing bars) and end (red) rows,
+    centerline (white, red/white in the last 900 m, red in the last 300 m), approach lights and
+    touchdown-zone barrettes. z(x) gives the surface height."""
     out = []
-    add = lambda x, y, color, kind, **kw: out.append(dict(x=round(x, 2), y=round(y, 2), z=round(z(x) if x >= 0 else 0.3, 3),
-                                                          color=color, kind=kind, **kw))
+    add = lambda x, y, color, kind: out.append(dict(x=round(float(x), 2), y=round(float(y), 2),
+                                                    z=round(z(x) + LIGHT_HEIGHT_M, 3), color=color, kind=kind))
     for x in list(np.arange(0.0, L, 60.0)) + [L]:                    # edge lights
         for side in (-1, 1):
             add(x, side * (W / 2 + 0.5), "yellow" if L - x < 600 else "white", "edge")
     for y in np.arange(-W / 2, W / 2 + 0.01, 3.0):                   # threshold (green) and runway end (red)
-        add(0.0, y, "green", "threshold")
-        add(L, y, "red", "end")
+        add(-0.5, y, "green", "threshold")
+        add(L + 0.5, y, "red", "end")
+    if approach == "full":                                           # threshold wing bars
+        for side in (-1, 1):
+            for k in range(5):
+                add(-0.5, side * (W / 2 + 3.0 + 3.0 * k), "green", "threshold")
     for k, x in enumerate(np.arange(7.5, L, 15.0)):                  # centerline
         d = L - x
         add(x, 0.0, "red" if d < 300 or (d < 900 and k % 2) else "white", "centerline")
-    app = sc.get("approach_lights", "full")
-    if app != "none":
-        far = 900 if app == "full" else 420
+    if approach != "none":
+        far = 900 if approach == "full" else 420
         for x in np.arange(-30.0, -far - 0.1, -30.0):                # approach centerline barrettes
             for y in (-2.0, -1.0, 0.0, 1.0, 2.0):
                 add(x, y, "white", "approach")
-        cross = 15.0 if app == "full" else 9.0
+        cross = 15.0 if approach == "full" else 9.0
         for y in np.arange(-cross, cross + 0.01, 1.5):               # crossbar at 300 m
             if abs(y) > 2.5:
                 add(-300.0, y, "white", "approach")
-        if app == "full":
+        if approach == "full":
             for x in np.arange(-30.0, -270.1, -30.0):                # red side rows (first 300 m)
                 for side in (-1, 1):
                     for y in (6.5, 8.0, 9.5):
                         add(x, side * y, "red", "approach")
-            for x in np.arange(60.0, min(900.0, L / 2) + 0.1, 30.0):  # touchdown zone barrettes
-                for side in (-1, 1):
-                    for y in (0.0, 1.5, 3.0):
-                        add(x, side * (W / 6 + y), "white", "tdz")
-    if sc.get("papi", True):
-        gs = cfg["trajectory"]["glide_slope_deg"]
-        for k, da in enumerate((0.5, 1 / 6, -1 / 6, -0.5)):             # inner unit = highest angle
-            add(cfg["trajectory"]["aim_point_m"], -(W / 2 + 15 + 9 * k), "papi_white", "papi",
-                angle_deg=round(gs + da, 4))
+    if tdz:
+        for x in np.arange(60.0, min(900.0, L / 2) + 0.1, 30.0):     # touchdown zone barrettes
+            for side in (-1, 1):
+                for y in (0.0, 1.5, 3.0):
+                    add(x, side * (W / 6 + y), "white", "tdz")
     return out
+
+
+def papi_sides(sc):
+    v = sc.get("papi", "left")
+    if v is True:
+        return ["left"]
+    if not v or v == "none":
+        return []
+    return ["left", "right"] if v == "both" else [str(v)]
+
+
+def papi_units(cfg, rw, sides, x=None, offsets=None):
+    """4 PAPI units per side at x (default: aim point). On each side the unit nearest the runway has the
+    highest angle. offsets: distance of the inner unit from the runway edge, per side."""
+    W, gs = rw["width_m"], cfg["trajectory"]["glide_slope_deg"]
+    x = cfg["trajectory"]["aim_point_m"] if x is None else x
+    out = []
+    for side in sides:
+        sgn = -1 if side == "left" else 1
+        inner = W / 2 + (offsets or {}).get(side, 15.0)
+        for k, da in enumerate((0.5, 1 / 6, -1 / 6, -0.5)):
+            out.append(dict(x=round(float(x), 2), y=round(sgn * (inner + 9 * k), 2),
+                            z=round(float(runway_surface_up(np.array(x), rw)) + LIGHT_HEIGHT_M, 3),
+                            color="papi_white", kind="papi", angle_deg=round(gs + da, 4)))
+    return out
+
+
+def runway_lights(cfg, rw, osm_papi=None, skip_runway=False):
+    """Lights of the landing runway, built from its corners, in runway coordinates:
+    list of {"x" (m past the threshold), "y" (m right of the centerline), "z" (m up), "color", "kind"}.
+    PAPI units carry "angle_deg": white when seen from above that angle, red below.
+    osm_papi: PAPI units already placed from OpenStreetMap (used instead of the configured ones)."""
+    sc = cfg.get("scene", {})
+    if sc.get("lights", "auto") == "off" or sc.get("airport_lights", "generated") == "none":
+        return []
+    surf = lambda x: float(runway_surface_up(np.array(x), rw)) if x >= 0 else 0.0
+    app = sc.get("approach_lights", "full")
+    out = [] if skip_runway else runway_light_set(rw["length_m"], rw["width_m"], surf, approach=app, tdz=app == "full")
+    out += osm_papi if osm_papi else papi_units(cfg, rw, papi_sides(sc))
+    return out
+
+
+# =============================================================================
+# Environment lighting (env_lights.py: OpenStreetMap + NASA Black Marble)
+# =============================================================================
+_ENV_MEMO = {}
+
+
+def plan_environment(cfg, rw, frame=None, download=True, lightmap=True):
+    """City, street and OSM airport lights (see env_lights.py), or None when no source is enabled.
+    Without download only cached data is used (the studio previews never hit the network)."""
+    sc = cfg.get("scene", {})
+    env = sc.get("environment") or {}
+    if sc.get("lights", "auto") == "off" or not (env.get("osm") or env.get("night_lights")
+                                                 or sc.get("airport_lights") == "osm"):
+        return None
+    import env_lights
+    key = json.dumps([rw["thr_lat"], rw["thr_lon"], rw["heading_true_deg"], rw["length_m"], rw["width_m"], sc,
+                      cfg["trajectory"]["seed"], cfg["trajectory"]["glide_slope_deg"], cfg["trajectory"]["aim_point_m"],
+                      lightmap], sort_keys=True, default=str)
+    if not download and key in _ENV_MEMO:
+        return _ENV_MEMO[key]
+    papi_fn = lambda sides, x, offs: papi_units(cfg, rw, sides, x, offs)
+    res = env_lights.build_environment(cfg, rw, frame, runway_light_set, papi_fn, download=download, lightmap=lightmap)
+    if not download and res.get("points") is not None:
+        _ENV_MEMO.clear()
+        _ENV_MEMO[key] = res
+    return res
+
+
+def airport_lights_for(cfg, rw, env):
+    """Lights of the landing runway (+ PAPI), honouring OSM when it already maps that runway's lights."""
+    env = env or {}
+    summ = env.get("summary", {}).get("airport", {})
+    return runway_lights(cfg, rw, osm_papi=env.get("osm_papi"), skip_runway=bool(summ.get("landing_mapped")))
+
+
+def env_points_enu(env):
+    """Environment points in the threshold ENU frame (ground assumed at the threshold elevation,
+    following the Earth curvature), with RGB and size; None when there are none."""
+    pts = (env or {}).get("points")
+    if not pts or not len(pts["h"]):
+        return None
+    x, y = pts["x"].astype(float), pts["y"].astype(float)
+    z = pts["h"] - (x * x + y * y) / (2 * 6371000.0)
+    return np.stack([x, y, z], 1), pts["rgb"], pts["size"]
+
+
+def project_env(env_pts, ac, pose, cam, K, w, h):
+    """Visible environment points for one pose: u, v, depth, rgb, size (vectorised)."""
+    xyz, rgb, size = env_pts
+    xc = camera_coords(xyz, ac, pose["hdg"], pose["pitch"], pose["roll"], cam)
+    z = xc[:, 2]
+    ok = z > 1.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u = K[0, 0] * xc[:, 0] / z + K[0, 2]
+        v = K[1, 1] * xc[:, 1] / z + K[1, 2]
+    ok &= (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    return u[ok], v[ok], z[ok], rgb[ok], size[ok]
 
 
 def lights_enu(lights, rw):
@@ -674,7 +775,7 @@ def project_lights(lights, L_enu, ac, pose, cam, K, w, h):
     return out
 
 
-def draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K):
+def draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K, env_pts=None):
     """Sky/ground split by the horizon with the time-of-day colors, plus runway lights (BGR image)."""
     import cv2
     h, w = img.shape[:2]
@@ -703,6 +804,13 @@ def draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K):
             if len(poly) >= 3:
                 col = hor + (top - hor) * min(1.0, (k + 0.5) / bands)
                 cv2.fillPoly(img, [np.round(np.array(poly)).astype(np.int32)], bgr(col))
+    if scene["lights_on"] and env_pts is not None:
+        u, v, z, rgb, size = project_env(env_pts, ac, pose, cfg["camera"], K, w, h)
+        far = z > 400                                  # far lights: one pixel each
+        ui, vi = u[far].astype(int), v[far].astype(int)
+        img[vi, ui] = np.maximum(img[vi, ui], rgb[far][:, ::-1])
+        for uu, vv, zz, cc, ss in zip(u[~far], v[~far], z[~far], rgb[~far], size[~far]):
+            cv2.circle(img, (int(uu), int(vv)), max(1, int(round(ss * min(3.0, 250 / zz)))), tuple(int(c) for c in cc[::-1]), -1, cv2.LINE_AA)
     if scene["lights_on"]:
         k = scene.get("light_intensity", 1.0)
         for u, v, color, rad in project_lights(lights, L_enu, ac, pose, cfg["camera"], K, w, h):
@@ -764,7 +872,10 @@ def make_label(pose, fname, cfg, frame, corners, K, w, h):
     return row
 
 
-def write_meta(out, cfg, frame, corners, K, w, h):
+def write_meta(out, cfg, frame, corners, K, w, h, env=None):
+    scene = scene_info(cfg)
+    if env:
+        scene["environment"] = {"sources": env.get("credits", []), "summary": env.get("summary", {})}
     meta = {
         "image_size": [w, h], "K": K.tolist(),
         "runway_corners_llh": [list(frame.to_llh(c)) for c in corners],
@@ -774,7 +885,7 @@ def write_meta(out, cfg, frame, corners, K, w, h):
             "pitch": "+ nose up", "roll": "+ right wing down",
             "pixels": "origin top-left, u to the right, v downwards",
         },
-        "scene": scene_info(cfg),
+        "scene": scene,
         "config": cfg,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -878,11 +989,25 @@ def simulate(cfg, max_points=900):
         },
         "image": {"width": w, "height": h, "hfov_deg": cam["hfov_deg"]},
         "scene": scene_info(cfg, rw),
-        "lights_xy": [[l["x"], l["y"], l["color"]] for l in runway_lights(cfg, rw)],
+        "lights_xy": _lights_layout(cfg, rw),
         "summary": {"frames": n, "duration_s": round(n / fps, 2), "fps": fps,
                     "visible_pct": round(100.0 * visible / len(samples), 1), "phases_s": phases},
         "warnings": warnings,
     }
+
+
+def _lights_layout(cfg, rw):
+    """Lights for the studio's runway schematic, in runway coordinates: [x, y, colour]."""
+    env = plan_environment(cfg, rw, download=False, lightmap=False)
+    out = [[l["x"], l["y"], l["color"]] for l in airport_lights_for(cfg, rw, env)]
+    pts = (env or {}).get("points")
+    if pts is not None and len(pts["h"]):
+        fwd, right, _ = runway_axes(rw["heading_true_deg"])
+        idx = np.flatnonzero(pts["airport"])[:8000]
+        for k in idx:
+            q = np.array([pts["x"][k], pts["y"][k], 0.0])
+            out.append([round(float(q @ fwd), 1), round(float(q @ right), 1), "#%02x%02x%02x" % tuple(int(c) for c in pts["rgb"][k])])
+    return out
 
 
 def frame_detail(cfg, i):
@@ -895,9 +1020,21 @@ def frame_detail(cfg, i):
     cam = cfg["camera"]
     w, h = cam["plan_width"], cam["plan_height"]
     K = intrinsics(w, h, cam["hfov_deg"])
-    lights = runway_lights(cfg, rw)
+    env = plan_environment(cfg, rw, download=False, lightmap=False)
+    lights = airport_lights_for(cfg, rw, env)
     ac = frame.to_enu(p["lat"], p["lon"], p["alt_m"])
-    return {"i": p["i"], "lights": project_lights(lights, lights_enu(lights, rw), ac, p, cam, K, w, h)}
+    out = {"i": p["i"], "lights": project_lights(lights, lights_enu(lights, rw), ac, p, cam, K, w, h), "env": None}
+    env_pts = env_points_enu(env)
+    if env_pts is not None:                          # compact: palette of colours + index per point
+        u, v, z, rgb, size = project_env(env_pts, ac, p, cam, K, w, h)
+        if len(u) > 12000:
+            sel = np.argsort(z)[:12000]
+            u, v, z, rgb = u[sel], v[sel], z[sel], rgb[sel]
+        pal, idx = np.unique(rgb, axis=0, return_inverse=True)
+        out["env"] = {"palette": ["#%02x%02x%02x" % tuple(int(c) for c in q) for q in pal],
+                      "u": np.round(u, 1).tolist(), "v": np.round(v, 1).tolist(), "c": idx.ravel().tolist(),
+                      "near": (z < 400).tolist()}
+    return out
 
 
 def sun_presets(cfg):
@@ -1017,7 +1154,8 @@ def mode_plan(cfg, args):
     frame, corners, traj = _setup(cfg, out)
     w, h = cfg["camera"]["plan_width"], cfg["camera"]["plan_height"]
     K = intrinsics(w, h, cfg["camera"]["hfov_deg"])
-    write_meta(out, cfg, frame, corners, K, w, h)
+    env = plan_environment(cfg, cfg["runway"], frame, download=True)
+    write_meta(out, cfg, frame, corners, K, w, h, env)
     labels = [make_label(p, f"frame_{p['i']:05d}.png", cfg, frame, corners, K, w, h) for p in traj]
     with open(out / "labels_plan.csv", "w", newline="", encoding="utf-8") as f:
         wr = csv.DictWriter(f, LABEL_FIELDS)
@@ -1026,7 +1164,7 @@ def mode_plan(cfg, args):
     vis = sum(r["all_corners_visible"] for r in labels)
     print(f"{len(traj)} frames planned ({traj[-1]['t']:.1f} s of video), "
           f"full runway visible in {vis}. -> {out / 'labels_plan.csv'}")
-    write_cesium_poses(out, cfg, frame, corners, traj, w, h)
+    write_cesium_poses(out, cfg, frame, corners, traj, w, h, env)
     if args.preview:
         import cv2
         pdir = out / "preview"
@@ -1034,22 +1172,40 @@ def mode_plan(cfg, args):
             shutil.rmtree(pdir)
         pdir.mkdir()
         scene = scene_info(cfg)
-        lights = runway_lights(cfg, cfg["runway"])
+        lights = airport_lights_for(cfg, cfg["runway"], env)
         L_enu = lights_enu(lights, cfg["runway"])
+        env_pts = env_points_enu(env)
         for k, (r, pose) in enumerate(zip(labels, traj)):
             img = np.zeros((h, w, 3), np.uint8)
-            draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K)
+            draw_scene_background(img, pose, cfg, frame, scene, lights, L_enu, K, env_pts)
             _draw(img, r)
             cv2.imwrite(str(pdir / r["file"]), img)
             _progress(k + 1, len(labels), "preview")
         _encode(pdir, out / "preview.mp4", cfg["trajectory"]["fps"] // cfg["trajectory"]["frame_step"])
 
 
-def write_cesium_poses(out, cfg, frame, corners, traj, w, h):
+def write_cesium_poses(out, cfg, frame, corners, traj, w, h, env=None):
     """Exports for CesiumJS the camera ECEF position and direction/up vectors,
     computed with exactly the same rotation used for the label projection,
-    plus the scene (time, sun, lighting palette) and the runway lights."""
-    lights = runway_lights(cfg, cfg["runway"])
+    plus the scene (time, sun, lighting palette), the runway lights and the environment lights."""
+    lights = airport_lights_for(cfg, cfg["runway"], env)
+    env_out = None
+    for f in ("env_lights.bin", "env_lightmap.png", "env_lightmap.jpg"):
+        if (out / f).exists():
+            (out / f).unlink()
+    if env and env.get("points") is not None and len(env["points"]["h"]):
+        import env_lights
+        rw = cfg["runway"]
+        n = env_lights.write_points_bin(out / "env_lights.bin", env["points"])
+        env_out = {"points": "env_lights.bin", "count": n, "record": "f4 dlat, f4 dlon, f4 height_agl, u1 rgb[3], u1 size*40",
+                   "origin": [rw["thr_lat"], rw["thr_lon"], rw["thr_alt_m"]], "credits": env.get("credits", []),
+                   "summary": env.get("summary", {})}
+        if env.get("lightmap") is not None:
+            import cv2
+            cv2.imwrite(str(out / "env_lightmap.jpg"), env["lightmap"], [cv2.IMWRITE_JPEG_QUALITY, 92])
+            env_out.update(lightmap="env_lightmap.jpg", extent_m=env["extent_m"])
+        print(f"Environment lights: {n} points" + (", light map" if env.get("lightmap") is not None else "")
+              + f" ({'; '.join(env.get('credits', []))})")
     def ned_vec_to_ecef(v):
         enu = np.array([v[1], v[0], -v[2]])
         return frame.R.T @ enu
@@ -1070,6 +1226,7 @@ def write_cesium_poses(out, cfg, frame, corners, traj, w, h):
         "width": w, "height": h, "hfov_deg": cfg["camera"]["hfov_deg"],
         "runway_corners_ecef": [list(map(float, frame.ecef0 + frame.R.T @ c)) for c in corners],
         "scene": scene_info(cfg),
+        "env": env_out,
         "lights": [dict({k: v for k, v in l.items() if k in ("color", "kind", "angle_deg")},
                         pos=[round(float(x), 3) for x in frame.ecef0 + frame.R.T @ q],
                         up=[round(float(x), 6) for x in frame.R.T @ np.array([0.0, 0.0, 1.0])])

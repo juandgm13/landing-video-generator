@@ -103,7 +103,8 @@ export async function initViewer() {
   store("sse", $("czSse").value);
   if (!key) { toast("Paste a Cesium ion token or Google API key first.", "warn"); $("czKey").focus(); return; }
   try { Cesium = await loadCesiumLib(); } catch (e) { toast(e.message, "err", 6000); return; }
-  if (viewer) { stopPicking(); viewer.destroy(); viewer = null; tileset = null; cornerEntities = []; lightsPrim = null; lightsFor = null; nightShader = null; }
+  if (viewer) { stopPicking(); viewer.destroy(); viewer = null; tileset = null; cornerEntities = []; lightsPrim = null; lightsFor = null; nightShader = null;
+    envPrim = null; envFor = null; envCredits = []; lightmapHooked = false; }
   const opts = {
     baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
     navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
@@ -141,6 +142,7 @@ export async function initViewer() {
     status(""); toast("Error loading the source: " + e, "err", 7000); return;
   }
   viewer.clock.shouldAnimate = false;
+  window.studioViewer = viewer;   // handy from the browser console when debugging a render
   viewer.canvas.addEventListener("webglcontextlost", () => {
     rlog(`ERROR: the GPU ran out of memory (WebGL context lost). Lower "GPU cache" (now ${cacheMb()} MB) and press Load.`);
     toast(`GPU ran out of memory: lower "GPU cache" and press Load.`, "err", 10000);
@@ -259,23 +261,54 @@ on("status", reloadIfReplanned);
 
 // ---------- time of day: scenery darkening, sky, stars, bloom and airport lights ----------
 let nightShader = null, lightsPrim = null, lightsFor = null, papiPts = [], sceneT0 = null, curScene = null;
+let envPrim = null, envFor = null, envCredits = [], lightmapEnuFromWorld = null, lightmapHooked = false;
 const LIGHT_CSS = { white: "#fff4d6", yellow: "#ffcd50", green: "#3cff8c", red: "#ff3228", papi_white: "#fffaeb", papi_red: "#ff281e" };
+const LIGHT_PX = { threshold: 7, end: 7, papi: 8 };   // the rest: 5 px
 
-function makeNightShader() {
+// Night look for the photorealistic tiles: exposure/tint/saturation from the palette and, when the plan
+// has a light map (env_lightmap.jpg in the threshold ENU plane), light pools added on streets and aprons.
+function makeNightShader(env) {
+  const uniforms = {
+    u_exposure: { type: Cesium.UniformType.FLOAT, value: 1.0 },
+    u_saturation: { type: Cesium.UniformType.FLOAT, value: 1.0 },
+    u_tint: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(1, 1, 1) },
+    u_lightGain: { type: Cesium.UniformType.FLOAT, value: 0.0 },
+    u_enuFromEye: { type: Cesium.UniformType.MAT4, value: Cesium.Matrix4.IDENTITY.clone() },
+    u_extent: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(-1, 1, -1, 1) },
+  };
+  const lm = env && env.lightmap;
+  if (lm) {
+    uniforms.u_lightmap = { type: Cesium.UniformType.SAMPLER_2D,
+      value: new Cesium.TextureUniform({ url: runUrl(lm) + "?v=" + (posesMtime || 0), repeat: false }) };
+    uniforms.u_extent.value = new Cesium.Cartesian4(...env.extent_m);
+  }
   return new Cesium.CustomShader({
     lightingModel: Cesium.LightingModel.UNLIT,     // photorealistic tiles carry baked daylight
-    uniforms: {
-      u_exposure: { type: Cesium.UniformType.FLOAT, value: 1.0 },
-      u_saturation: { type: Cesium.UniformType.FLOAT, value: 1.0 },
-      u_tint: { type: Cesium.UniformType.VEC3, value: new Cesium.Cartesian3(1, 1, 1) },
-    },
+    uniforms,
     fragmentShaderText: `
       void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
         vec3 c = material.diffuse;
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        material.diffuse = mix(vec3(l), c, u_saturation) * u_tint * u_exposure;
+        vec3 outc = mix(vec3(l), c, u_saturation) * u_tint * u_exposure;
+        ${lm ? `
+        if (u_lightGain > 0.0) {
+          // eye coordinates keep full precision near the camera
+          vec3 enu = (u_enuFromEye * vec4(fsInput.attributes.positionEC, 1.0)).xyz;
+          vec2 uv = vec2((enu.x - u_extent.x) / (u_extent.y - u_extent.x), (enu.y - u_extent.z) / (u_extent.w - u_extent.z));
+          if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+            vec3 light = texture(u_lightmap, uv).rgb;   // Cesium flips images on load: row 0 (north) is at v = 1
+            outc += c * pow(light, vec3(2.2)) * u_lightGain;
+          }
+        }` : ""}
+        material.diffuse = outc;
       }`,
   });
+}
+
+function updateLightmapMatrix() {
+  if (!nightShader || !lightmapEnuFromWorld || !viewer) return;
+  const m = Cesium.Matrix4.multiply(lightmapEnuFromWorld, viewer.camera.inverseViewMatrix, new Cesium.Matrix4());
+  nightShader.setUniform("u_enuFromEye", m);
 }
 
 // scene = poses.scene (from approach_gen.py) or null for the plain daylight look used to mark corners
@@ -288,7 +321,12 @@ function applyScene(scene) {
   // scenery
   if (tileset) {
     if (pal && pal.exposure < 0.999) {
-      if (!nightShader) nightShader = makeNightShader();
+      const env = poses && poses.env && poses.env.lightmap ? poses.env : null;
+      if (!nightShader || nightShader.__env !== env) { nightShader = makeNightShader(env); nightShader.__env = env; }
+      lightmapEnuFromWorld = env ? Cesium.Matrix4.inverseTransformation(Cesium.Transforms.eastNorthUpToFixedFrame(
+        Cesium.Cartesian3.fromDegrees(env.origin[1], env.origin[0], env.origin[2])), new Cesium.Matrix4()) : null;
+      nightShader.setUniform("u_lightGain", env && scene.lights_on ? 1.6 * (scene.light_intensity || 1) : 0.0);
+      if (!lightmapHooked) { sc.preRender.addEventListener(updateLightmapMatrix); lightmapHooked = true; }
       nightShader.setUniform("u_exposure", pal.exposure);
       nightShader.setUniform("u_saturation", pal.saturation);
       nightShader.setUniform("u_tint", new Cesium.Cartesian3(...pal.tint));
@@ -311,9 +349,11 @@ function applyScene(scene) {
   const bloom = sc.postProcessStages.bloom;
   bloom.enabled = !!(pal && pal.bloom && scene.lights_on);
   if (bloom.enabled) Object.assign(bloom.uniforms, { glowOnly: false, contrast: 128, brightness: -0.35, delta: 1.0, sigma: 2.2, stepSize: 1.0 });
-  // airport lights
+  // airport lights and environment lights
   buildLights();
   if (lightsPrim) lightsPrim.show = !!(scene && scene.lights_on);
+  buildEnv();
+  if (envPrim) envPrim.show = !!(scene && scene.lights_on);
   sc.requestRender();
 }
 
@@ -327,12 +367,79 @@ function buildLights() {
   for (const L of poses.lights) {
     const pt = lightsPrim.add({
       position: new Cesium.Cartesian3(...L.pos), color: Cesium.Color.fromCssColorString(LIGHT_CSS[L.color] || "#fff"),
-      pixelSize: (L.kind === "papi" ? 7 : 5) * k, scaleByDistance: new Cesium.NearFarScalar(40, 1.6, 6000, 0.3),
+      pixelSize: (LIGHT_PX[L.kind] || 5) * k, scaleByDistance: new Cesium.NearFarScalar(40, 1.6, 6000, 0.3),
     });
     if (L.kind === "papi") papiPts.push({ pt, L });
     if (L.kind === "approach") approach.push(pt);
   }
   clampApproachLights(approach);
+}
+
+// ---------- environment lights (env_lights.bin: OSM streets/airport, NASA city lights) ----------
+async function buildEnv() {
+  if (!viewer || !poses || envFor === poses) return;
+  envFor = poses;
+  if (envPrim) { viewer.scene.primitives.remove(envPrim); envPrim = null; }
+  envCredits.forEach(c => viewer.creditDisplay.removeStaticCredit(c)); envCredits = [];
+  const env = poses.env;
+  if (!env || !env.points) return;
+  let buf;
+  try { buf = await (await fetch(runUrl(env.points) + "?v=" + (posesMtime || 0))).arrayBuffer(); }
+  catch (e) { rlog("Could not load the environment lights: " + e); return; }
+  if (envFor !== poses || !viewer) return;
+  const n = Math.floor(buf.byteLength / 16), dv = new DataView(buf);
+  const [lat0, lon0, h0] = env.origin, k = (poses.scene && poses.scene.light_intensity) || 1;
+  const rec = (i) => ({ dlat: dv.getFloat32(i * 16, true), dlon: dv.getFloat32(i * 16 + 4, true), h: dv.getFloat32(i * 16 + 8, true),
+                        r: dv.getUint8(i * 16 + 12), g: dv.getUint8(i * 16 + 13), b: dv.getUint8(i * 16 + 14), s: dv.getUint8(i * 16 + 15) / 40 });
+  const prim = new Cesium.PointPrimitiveCollection();
+  const recs = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const q = recs[i] = rec(i);
+    prim.add({ position: Cesium.Cartesian3.fromDegrees(lon0 + q.dlon, lat0 + q.dlat, h0 + q.h),
+               color: Cesium.Color.fromBytes(q.r, q.g, q.b, 255), pixelSize: Math.max(1.5, 3.2 * q.s * k),
+               scaleByDistance: new Cesium.NearFarScalar(150, 1.5, 15000, 0.45) });
+  }
+  envPrim = viewer.scene.primitives.add(prim);
+  envPrim.show = !!(curScene && curScene.lights_on);
+  for (const t of env.credits || []) { const c = new Cesium.Credit(t, true); viewer.creditDisplay.addStaticCredit(c); envCredits.push(c); }
+  rlog(`Environment lights: ${n} points (${(env.credits || []).join("; ")})` + (env.lightmap ? ", lit ground" : ""));
+  placeEnvOnGround(prim, recs, env);
+}
+
+// The points carry their height above the ground: sample the ground on a coarse grid and interpolate.
+async function placeEnvOnGround(prim, recs, env) {
+  const [lat0, lon0, h0] = env.origin;
+  let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+  for (const q of recs) { a = Math.min(a, q.dlat); b = Math.max(b, q.dlat); c = Math.min(c, q.dlon); d = Math.max(d, q.dlon); }
+  const N = 32, cartos = [];
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++)
+    cartos.push(Cesium.Cartographic.fromDegrees(lon0 + c + (d - c) * j / (N - 1), lat0 + a + (b - a) * i / (N - 1)));
+  let source = "";
+  try {
+    if (viewer.scene.globe && viewer.scene.globe.show && viewer.terrainProvider && viewer.terrainProvider.availability) {
+      await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, cartos); source = "terrain";
+    } else if (Cesium.Ion.defaultAccessToken && $("czSource").value.startsWith("ion")) {
+      await Cesium.sampleTerrain(await Cesium.createWorldTerrainAsync(), 11, cartos); source = "Cesium World Terrain";
+    }
+  } catch (e) { source = ""; }
+  if (!source || prim.isDestroyed()) {
+    rlog("Environment lights placed at the threshold elevation (no terrain heights available for this source).");
+    return;
+  }
+  const H = cartos.map(k => k.height || h0);
+  const hAt = (dlat, dlon) => {
+    const fi = (dlat - a) / ((b - a) || 1) * (N - 1), fj = (dlon - c) / ((d - c) || 1) * (N - 1);
+    const i0 = Math.max(0, Math.min(N - 2, Math.floor(fi))), j0 = Math.max(0, Math.min(N - 2, Math.floor(fj)));
+    const ti = Math.min(1, Math.max(0, fi - i0)), tj = Math.min(1, Math.max(0, fj - j0));
+    const at = (i, j) => H[i * N + j];
+    return (1 - ti) * ((1 - tj) * at(i0, j0) + tj * at(i0, j0 + 1)) + ti * ((1 - tj) * at(i0 + 1, j0) + tj * at(i0 + 1, j0 + 1));
+  };
+  for (let i = 0; i < recs.length; i++) {
+    const q = recs[i];
+    prim.get(i).position = Cesium.Cartesian3.fromDegrees(lon0 + q.dlon, lat0 + q.dlat, hAt(q.dlat, q.dlon) + q.h);
+  }
+  rlog(`Environment lights placed on the ground (${source}).`);
+  viewer.scene.requestRender();
 }
 
 // approach lights are planned on the threshold plane: put them on the real ground/buildings

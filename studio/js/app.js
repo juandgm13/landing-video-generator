@@ -252,7 +252,7 @@ function drawRunwaySchematic(ctx, w, h) {
   const LC = { white: "#fff4d6", yellow: "#ffcd50", green: "#3cff8c", red: "#ff3228", papi_white: "#ffffff" };
   for (const [lx, ly, col] of s.lights_xy || []) {
     const q = P(toEN([lx, ly]));
-    ctx.fillStyle = LC[col] || "#fff"; ctx.fillRect(q[0] - 1, q[1] - 1, 2, 2);
+    ctx.fillStyle = LC[col] || (String(col).startsWith("#") ? col : "#fff"); ctx.fillRect(q[0] - 1, q[1] - 1, 2, 2);
   }
   // approach path
   phaseLine(ctx, path.map(P), s.samples.filter(p => p.x >= xmin).map(p => p.phase), 2);

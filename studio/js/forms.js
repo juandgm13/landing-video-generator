@@ -91,9 +91,19 @@ export const SCENE = [
     { k: "scene.lights", type: "choice", label: "Runway lights",
       options: [["auto", "Auto (sun low)"], ["on", "Always on"], ["off", "Off"]],
       help: "Auto turns the airport lights on when the sun is below about 1°." },
+    { k: "scene.airport_lights", type: "choice", label: "Airport lights",
+      options: [["generated", "Generated from the corners"], ["osm", "OpenStreetMap (whole airport)"], ["none", "None"]],
+      help: "Generated: simplified ICAO lights for the landing runway. OpenStreetMap: the real airport — individually mapped lights where they exist, otherwise lights generated from the runways, taxiways and aprons. Downloaded when the plan is generated." },
     { k: "scene.approach_lights", type: "choice", label: "Approach lights",
       options: [["full", "Full + touchdown zone"], ["simple", "Simple"], ["none", "None"]] },
-    { k: "scene.papi", type: "bool", label: "PAPI", help: "4 units on the left at the aim point; white above each unit's angle, red below." },
+    { k: "scene.papi", type: "choice", label: "PAPI", options: [["left", "Left"], ["right", "Right"], ["both", "Both sides"], ["none", "None"]],
+      help: "4 units per side at the aim point; white above each unit's angle, red below. With OpenStreetMap airport lights, a PAPI mapped in OSM is used instead." },
+    { k: "scene.environment.osm", type: "bool", label: "Street lights (OpenStreetMap)",
+      help: "Street lamps along the roads, terminals and lit aprons, plus light pools on the 3D scenery. Free data (© OpenStreetMap contributors), downloaded when the plan is generated and cached." },
+    { k: "scene.environment.night_lights", type: "bool", label: "City glow (NASA night lights)",
+      help: "Distant city lights from the NASA Black Marble satellite image (free, no key)." },
+    { k: "scene.environment.radius_km", label: "Street lights radius", unit: "km", min: 2, max: 20, step: 1,
+      help: "OpenStreetMap streets are loaded this far from the threshold; beyond it only NASA city lights are drawn." },
     { k: "scene.light_intensity", label: "Light intensity", unit: "×", min: 0.2, max: 3, step: 0.1 },
     { k: "scene.night_exposure", label: "Night scenery brightness", min: 0.02, max: 0.6, step: 0.01,
       help: "How bright the 3D scenery stays at night (1 = daylight)." },
@@ -216,7 +226,7 @@ export function buildField(f) {
     const s = el("select", {}, ...f.options.map(([v, t]) => el("option", { value: v }, t)));
     row = el("div", { class: "prm text" }, lbl, s);
     s.addEventListener("change", () => setConfig(f.k, s.value));
-    update = () => { s.value = getPath(state.config, f.k); };
+    update = () => { const v = getPath(state.config, f.k); s.value = v === true ? "left" : v === false ? "none" : v; };
   } else if (type === "bool") {
     const c = el("input", { type: "checkbox" });
     row = el("div", { class: "prm" }, lbl, el("div", { style: "text-align:right" }, c));
