@@ -29,7 +29,6 @@ from exactly the planned camera pose, so the labels match the rendered images.
 | `cesium_test.json` | Example config that overrides keys of `CONFIG`. |
 | `README.md` | User workflow, ground-truth description and troubleshooting. |
 | `activate_venv.bat` | Creates/repairs `.venv/` and opens a PowerShell with it activated. Use it to run everything. |
-| `python-embedded/` | Portable Python interpreter the venv is built from. |
 
 Pipeline (also driven step by step from `studio.py`): mark corners (`serve_capture.py` + page) → `approach_gen.py plan` →
 render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
@@ -68,14 +67,14 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
 
 ## Python environment
 - Always run the project through `activate_venv.bat` (Windows). It creates `.venv/` if
-  missing (optionally from the portable interpreter in `python-embedded/`), rewrites
-  `.venv/pyvenv.cfg` so the venv keeps working after the folder is moved, and opens a
-  PowerShell session with the venv activated. Run every `python` command from that session.
+  missing from the Python on the `PATH`, and opens a PowerShell session with the venv activated.
+  Run every `python` command from that session.
 - Non-interactive tools that cannot use the opened session should run `activate_venv.bat`
   once to set up the venv and then call `.venv\Scripts\python.exe` directly — never the
   system `python`.
-- `python-embedded/` (portable Python) is committed; `.venv/` is not (see `.gitignore`).
-  Install dependencies inside the venv with `pip install -r requirements.txt`.
+- Neither `.venv/` nor a local `python-embedded/` copy (made by `activate_venv.bat` if you answer yes to
+  "Embed the current Python…", then `pyvenv.cfg` is rewritten so the folder can be moved) is committed
+  (see `.gitignore`). Install dependencies inside the venv with `pip install -r requirements.txt`.
 
 ## Checks before committing
 Run these from the session opened by `activate_venv.bat`:
@@ -89,5 +88,6 @@ The last command must finish without errors and write `labels_plan.csv`, `meta.j
 
 ## Do not commit
 - Generated outputs: `runs/`, frames, `*.mp4`, and the download cache `cache/` (already in `.gitignore`).
+- `.venv/` or `python-embedded/` (local Python environments).
 - Cesium ion tokens or Google API keys. The page stores them only in the browser's
   `localStorage`; never hardcode them.
