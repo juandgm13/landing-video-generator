@@ -11,12 +11,18 @@ python studio.py
 ```
 Open http://127.0.0.1:8000 in Chrome or Edge and follow the steps in the sidebar:
 1. **Run**: create a run folder in `runs/` (starting from the defaults or `cesium_test.json`) or open one.
-2. **Runway**: mark the 4 corners on the 3D map (they go straight into the config), paste them as JSON,
+2. **Runway**: **Find runway…** searches a local runway database (see below) and fills the corners;
+   or mark the 4 corners on the 3D map (they go straight into the config), paste them as JSON,
    or type the runway by hand. A to-scale schematic shows the runway and the approach.
+   *Refine heights from the 3D map* replaces the corner heights with the ellipsoid heights of the loaded 3D source.
 3. **Trajectory**: every parameter with a slider; side profile, top view, attitude/speed charts and a
    camera view update live. Drag the handles on the profile (start point and glide slope, flare height,
-   aim point, touchdown, rollout end) and on the top view (lateral deviation). Noise presets, random seed,
-   play button, undo/redo (Ctrl+Z / Ctrl+Shift+Z).
+   aim point, touchdown, rollout end) and on the top view. The **deviation cone** (± `vertical_dev_m` and
+   ± `lateral_dev_m`, narrowing to touchdown) is drawn on both views; drag its edge handles to change it.
+   **Keypoints**: points the path goes through exactly (distance before the threshold, vertical and lateral
+   offset from the glide path / centreline). Drag the pink diamonds, double-click the profile to add one,
+   Delete to remove the hovered one, or edit the list in the *Keypoints* group; the correction fades out over
+   `keypoint_radius_m`. Noise presets, random seed, play button, undo/redo (Ctrl+Z / Ctrl+Shift+Z).
 4. **Camera & time**: FOV, tilt, offset and image size; date and time (UTC) with an hour slider and
    *Day / Golden hour / Twilight / Dusk / Night* buttons, sun elevation, and airport lighting options.
 5. **Plan & preview**: runs `approach_gen.py plan --preview`, plays `preview.mp4` next to the labels table.
@@ -27,11 +33,30 @@ The config is saved automatically to `runs/<run>/config.json`; each command is s
 it can be repeated from the console, and its output appears live in the console at the bottom.
 Configs can be saved to `configs/` and loaded into other runs.
 
+## Runway database (Find runway…)
+The studio's *Find runway…* window searches `cache/runways.sqlite`, built from **OurAirports**
+(https://ourairports.com/data/, public domain, updated daily; ~92,000 runway ends at ~42,000 airports).
+Press *Download database* the first time (~17 MB) or run `python runway_db.py update`; *Update database*
+refreshes it. Filters: text (ICAO, IATA, name, city), country, region, airport type, scheduled service,
+surface (paved / unpaved / water), lighted, length and width, only runways with threshold coordinates,
+include closed. Each runway gives one row per landing direction (e.g. LEMD 32L and 14R).
+- *Use this runway* computes the 4 corners from the threshold and far-end coordinates and the width, with the
+  landing threshold at the displaced threshold (option). OurAirports positions can be off by several metres:
+  check them on the 3D map and adjust with *Mark corners* if needed.
+- *Check OpenStreetMap* finds the same runway in OSM: its centreline (then used for the corners), width,
+  offset from OurAirports, and whether its runway lights, approach lights and PAPI are mapped (then
+  *Airport lights = OpenStreetMap* shows the real ones).
+- OurAirports elevations are metres above mean sea level, while Cesium uses ellipsoid heights (in Spain about
+  50 m higher). If the 3D map is loaded, *Use this runway* samples the corner heights from it automatically;
+  otherwise use *Refine heights from the 3D map* later.
+
 ## Files (all in the same folder)
 - `approach_gen.py`: generates the trajectory, labels and camera poses; also draws the overlay and builds the video.
 - `serve_capture.py`: local server that serves the page and saves frames to disk.
 - `cesium_render.html`: CesiumJS page to mark the runway, preview and render.
 - `studio.py` + `studio/`: Approach Studio, the web UI described above.
+- `runway_db.py`: local runway database (OurAirports) used by *Find runway…*.
+- `env_lights.py`: night lighting from OpenStreetMap and NASA Black Marble.
 - `cesium_test.json`: test configuration: stabilized approach from 1 km, flare, touchdown and 500 m rollout along the runway; 30 fps, 1920x1080.
 
 ## 0. Requirements (once)
@@ -93,10 +118,12 @@ python approach_gen.py video   --out runs/cesium_01 --frames cesium_frames --ove
 - `labels_plan.csv`: one row per frame with the phase (`approach` / `flare` / `rollout`), the pose,
   the distance to the threshold (negative = already over the runway), the height above the runway, the deviations,
   the 4 corners in pixels (empty if behind the camera), the visible runway polygon clipped to the image
-  (`visible_poly`), its bounding box and whether the whole runway is visible.
+  (`visible_poly`), its bounding box, whether the whole runway is visible, and `keypoint` (the keypoint name on
+  the frame nearest to it, otherwise empty).
   Since Cesium places the camera exactly at the planned pose, these labels are valid as is.
 - `meta.json`: K matrix, image size, corners, conventions and `scene` (UTC time, sun elevation and
-  azimuth, `light_condition` = day / golden / twilight / dusk / night, whether the lights were on).
+  azimuth, `light_condition` = day / golden / twilight / dusk / night, whether the lights were on) and
+  `keypoints` (target, frame reached and the deviations actually reached there).
   `cesium_poses.json` also carries `scene`, the airport `lights` and each frame's time offset `t`.
 
 ## Useful settings

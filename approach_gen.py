@@ -86,6 +86,10 @@ CONFIG = {
         "pitch_var_deg": 1.0,
         "roll_deg": 3.0,
         "noise_period_s": [4.0, 40.0],  # oscillation periods (longer = smoother)
+        # Pass-through points on the approach: the path goes exactly through each one and the correction
+        # fades out over keypoint_radius_m. [{"name", "dist_m" (before the threshold), "vertical_m", "lateral_m"}]
+        "keypoints": [],
+        "keypoint_radius_m": 400.0,
     },
     # --- Camera (calibrate with overlay mode) ---
     "camera": {
@@ -448,6 +452,11 @@ def make_trajectory(cfg, frame):
     derot = _smoothstep((x - x_td) / tr["derotation_m"])
     pitch = np.where(x >= x_td, tr["flare_pitch_deg"] + (tr["ground_pitch_deg"] - tr["flare_pitch_deg"]) * derot, pitch)
 
+    kps = keypoint_list(cfg)
+    if kps:
+        lat_dev = _pass_through(x, lat_dev, kps, "lateral_m", tr.get("keypoint_radius_m", 400.0), x_f, x_td)
+        vert_dev = _pass_through(x, vert_dev, kps, "vertical_m", tr.get("keypoint_radius_m", 400.0), x_f, x_td)
+
     height = height_profile(x, cfg) + vert_dev
     height = np.maximum(height, tr["eye_height_m"]) + runway_surface_up(x, rw)
 
@@ -462,7 +471,41 @@ def make_trajectory(cfg, frame):
             "pitch": float(pitch[i]), "roll": float(roll[i]),
             "x": float(x[i]), "v": float(vs[i]),   # helpers for the studio; not written to the CSV
         })
+    if kps:                                     # name the frame nearest to each keypoint
+        xr = np.array([r["x"] for r in rows])
+        for k in kps:
+            rows[int(np.argmin(np.abs(xr - k["x"])))]["keypoint"] = k["name"]
     return rows
+
+
+def keypoint_list(cfg):
+    """Valid keypoints sorted along the approach, each with x (m past the threshold, negative before).
+    They are kept between the start and the flare."""
+    tr = cfg["trajectory"]
+    _, x_f, _ = flight_profile(cfg)
+    x0 = -tr["start_dist_m"]
+    out = []
+    for n, k in enumerate(tr.get("keypoints") or []):
+        try:
+            x = -float(k.get("dist_m", 0))
+        except (TypeError, ValueError):
+            continue
+        x = min(max(x, x0 + 1.0), x_f - 1.0)
+        out.append({"name": str(k.get("name") or f"KP{n + 1}"), "x": x, "dist_m": -x,
+                    "vertical_m": float(k.get("vertical_m", 0) or 0), "lateral_m": float(k.get("lateral_m", 0) or 0)})
+    return sorted(out, key=lambda k: k["x"])
+
+
+def _pass_through(x, dev, kps, key, radius, x_f, x_td):
+    """dev + a smooth correction (Gaussian RBF) so that dev(x_k) equals each keypoint's target; the
+    correction fades out away from the keypoints and before touchdown."""
+    xk = np.array([k["x"] for k in kps])
+    target = np.array([k[key] for k in kps])
+    r = max(float(radius), 20.0)
+    B = np.exp(-((xk[:, None] - xk[None, :]) / r) ** 2)
+    c = np.linalg.lstsq(B, target - np.interp(xk, x, dev), rcond=None)[0]
+    fade = _smoothstep((x_td - x) / max(x_td - x_f, 1.0))     # 1 before the flare, 0 at touchdown
+    return dev + (np.exp(-((x[:, None] - xk[None, :]) / r) ** 2) @ c) * fade
 
 
 # =============================================================================
@@ -824,7 +867,7 @@ LABEL_FIELDS = (
     ["frame", "file", "t_s", "phase", "lat", "lon", "alt_msl_m", "hdg_true_deg", "pitch_deg", "roll_deg",
      "dist_to_thr_m", "lateral_dev_m", "height_above_thr_m", "height_above_rwy_m", "glide_dev_m"]
     + [f"{c}{k}" for k in range(1, 5) for c in ("u", "v")]
-    + ["all_corners_visible", "bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2", "visible_poly"]
+    + ["all_corners_visible", "bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2", "visible_poly", "keypoint"]
 )
 
 
@@ -854,7 +897,7 @@ def make_label(pose, fname, cfg, frame, corners, K, w, h):
         "height_above_thr_m": round(float(ac[2]), 3), "height_above_rwy_m": round(h_rwy, 3),
         "glide_dev_m": round(float(ac[2] - (tr["eye_height_m"] + (tr["aim_point_m"] - x) * tg)), 3)
                        if phase == "approach" else "",
-        "all_corners_visible": int(inside),
+        "all_corners_visible": int(inside), "keypoint": pose.get("keypoint", ""),
     }
     # Corners: given for those in front of the camera (they may fall outside the image)
     for k in range(4):
@@ -872,7 +915,18 @@ def make_label(pose, fname, cfg, frame, corners, K, w, h):
     return row
 
 
-def write_meta(out, cfg, frame, corners, K, w, h, env=None):
+def keypoint_report(cfg, labels):
+    """Keypoints with the frame that reaches each one and the deviations actually reached there."""
+    out = []
+    for k in keypoint_list(cfg):
+        r = next((r for r in labels if r.get("keypoint") == k["name"]), None)
+        out.append(dict(k, x=round(k["x"], 2), frame=r["frame"] if r else None,
+                        reached_lateral_m=float(r["lateral_dev_m"]) if r else None,
+                        reached_vertical_m=float(r["glide_dev_m"]) if r and r["glide_dev_m"] != "" else None))
+    return out
+
+
+def write_meta(out, cfg, frame, corners, K, w, h, env=None, keypoints=None):
     scene = scene_info(cfg)
     if env:
         scene["environment"] = {"sources": env.get("credits", []), "summary": env.get("summary", {})}
@@ -886,6 +940,7 @@ def write_meta(out, cfg, frame, corners, K, w, h, env=None):
             "pixels": "origin top-left, u to the right, v downwards",
         },
         "scene": scene,
+        "keypoints": keypoints or [],
         "config": cfg,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -989,11 +1044,28 @@ def simulate(cfg, max_points=900):
         },
         "image": {"width": w, "height": h, "hfov_deg": cam["hfov_deg"]},
         "scene": scene_info(cfg, rw),
+        "keypoints": _keypoints_for_sim(cfg, traj, warnings),
         "lights_xy": _lights_layout(cfg, rw),
         "summary": {"frames": n, "duration_s": round(n / fps, 2), "fps": fps,
                     "visible_pct": round(100.0 * visible / len(samples), 1), "phases_s": phases},
         "warnings": warnings,
     }
+
+
+def _keypoints_for_sim(cfg, traj, warnings):
+    tr = cfg["trajectory"]
+    _, x_f, x_td = flight_profile(cfg)
+    x0 = -tr["start_dist_m"]
+    out = []
+    for k in keypoint_list(cfg):
+        taper = float(_smoothstep(np.array((x_td - k["x"]) / (x_td - x0))))
+        out.append({"name": k["name"], "x": round(k["x"], 2), "dist_m": round(k["dist_m"], 1),
+                    "vertical_m": k["vertical_m"], "lateral_m": k["lateral_m"],
+                    "frame": next((p["i"] for p in traj if p.get("keypoint") == k["name"]), None)})
+        if abs(k["vertical_m"]) > tr["vertical_dev_m"] * taper + 0.01 or abs(k["lateral_m"]) > tr["lateral_dev_m"] * taper + 0.01:
+            warnings.append(f"Keypoint {k['name']} is outside the deviation cone "
+                            f"(±{tr['vertical_dev_m'] * taper:.1f} m vertical, ±{tr['lateral_dev_m'] * taper:.1f} m lateral there).")
+    return out
 
 
 def _lights_layout(cfg, rw):
@@ -1155,8 +1227,8 @@ def mode_plan(cfg, args):
     w, h = cfg["camera"]["plan_width"], cfg["camera"]["plan_height"]
     K = intrinsics(w, h, cfg["camera"]["hfov_deg"])
     env = plan_environment(cfg, cfg["runway"], frame, download=True)
-    write_meta(out, cfg, frame, corners, K, w, h, env)
     labels = [make_label(p, f"frame_{p['i']:05d}.png", cfg, frame, corners, K, w, h) for p in traj]
+    write_meta(out, cfg, frame, corners, K, w, h, env, keypoint_report(cfg, labels))
     with open(out / "labels_plan.csv", "w", newline="", encoding="utf-8") as f:
         wr = csv.DictWriter(f, LABEL_FIELDS)
         wr.writeheader()
@@ -1270,7 +1342,7 @@ def mode_capture(cfg, args):
                 time.sleep(sc["settle_first_s"] if first else sc["settle_s"])
                 img = grab_screen(sc["monitor"])
                 real = sim.read_pose()
-                real.update(i=p["i"], t=p["t"])
+                real.update(i=p["i"], t=p["t"], keypoint=p.get("keypoint", ""))
                 h, w = img.shape[:2]
                 if K is None:
                     K = intrinsics(w, h, cfg["camera"]["hfov_deg"])

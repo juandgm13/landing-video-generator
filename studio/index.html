@@ -276,6 +276,46 @@
   </div>
 </div>
 
+<!-- Find runway window (OurAirports database) -->
+<div id="rdbModal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>Find runway</h3>
+      <span id="rdbStatus" class="muted small"></span>
+      <span class="grow"></span>
+      <button id="rdbUpdate" class="btn small">Update database</button>
+      <button id="rdbClose" class="icon-btn" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="rdb">
+      <div class="rdb-filters">
+        <input id="rdbQ" type="text" placeholder="ICAO, IATA, airport or city" spellcheck="false">
+        <label class="field"><span>Country</span><select id="rdbCountry"><option value="">All countries</option></select></label>
+        <label class="field"><span>Region</span><select id="rdbRegion" disabled><option value="">All regions</option></select></label>
+        <div class="field"><span>Airport type</span><div id="rdbTypes" class="checks"></div></div>
+        <div class="field"><span>Surface</span><div id="rdbSurfaces" class="checks"></div></div>
+        <div class="grid2">
+          <label class="field"><span>Lighted</span><select id="rdbLighted"><option value="">Any</option><option value="1">Yes</option><option value="0">No</option></select></label>
+          <label class="field"><span>Scheduled</span><select id="rdbScheduled"><option value="">Any</option><option value="1">Yes</option><option value="0">No</option></select></label>
+          <label class="field"><span>Min length m</span><input id="rdbMinLen" type="number" min="0" step="100"></label>
+          <label class="field"><span>Max length m</span><input id="rdbMaxLen" type="number" min="0" step="100"></label>
+          <label class="field"><span>Min width m</span><input id="rdbMinWidth" type="number" min="0" step="5"></label>
+        </div>
+        <label class="check"><input id="rdbCoords" type="checkbox" checked> Only with threshold coordinates</label>
+        <label class="check"><input id="rdbClosed" type="checkbox"> Include closed</label>
+      </div>
+      <div class="rdb-results">
+        <div id="rdbEmpty" class="notice info hidden">The runway database is not on this computer yet. Press <b>Download database</b> (OurAirports, public domain, ~17 MB once).</div>
+        <div class="rdb-table-wrap"><table id="rdbTable"></table></div>
+        <div class="row between rdb-pager"><span id="rdbCount" class="muted small"></span>
+          <div class="row gap-s"><button id="rdbPrev" class="btn small">‹ Prev</button><button id="rdbNext" class="btn small">Next ›</button></div></div>
+      </div>
+      <div class="rdb-detail" id="rdbDetail"></div>
+    </div>
+    <div class="modal-foot muted small">Runway data: OurAirports (public domain) · OSM check: © OpenStreetMap contributors ·
+      ↑/↓ select, Enter use, Esc close. Positions are approximate: check them on the 3D map.</div>
+  </div>
+</div>
+
 <div id="toasts"></div>
 <script type="module" src="js/app.js"></script>
 </body>

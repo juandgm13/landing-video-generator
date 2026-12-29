@@ -630,7 +630,7 @@ function gotoLatLon() {
                           orientation: { heading: 0, pitch: Cesium.Math.toRadians(-89.9), roll: 0 } });
 }
 
-function flyToRunway(instant) {
+export function flyToRunway(instant) {
   if (!viewer) return;
   const sim = state.sim; if (!sim) return gotoLatLon();
   const [lat, lon] = sim.runway.thr, L = sim.runway.length_m, hdg = sim.runway.heading_true_deg;
@@ -720,3 +720,21 @@ export function initCesium() {
 }
 
 export const cesiumReady = () => !!viewer;
+
+// Ellipsoid heights of [[lat, lon, h], ...] from the loaded 3D source (null if not possible)
+export async function sampleHeights(llhs) {
+  if (!viewer) return null;
+  const cartos = llhs.map(p => Cesium.Cartographic.fromDegrees(p[1], p[0]));
+  try {
+    if (tileset) {
+      // exclude our own markers and lights: only the 3D ground counts
+      const res = await viewer.scene.sampleHeightMostDetailed(cartos, [lightsPrim, envPrim, ...cornerEntities].filter(Boolean));
+      return res.map(c => (c && Number.isFinite(c.height) ? c.height : null));
+    }
+    if (viewer.scene.globe && viewer.scene.globe.show && viewer.terrainProvider) {
+      const res = await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, cartos);
+      return res.map(c => (Number.isFinite(c.height) ? c.height : null));
+    }
+  } catch (e) { console.warn("height sampling failed", e); }
+  return null;
+}

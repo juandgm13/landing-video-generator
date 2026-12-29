@@ -50,6 +50,11 @@ export const TRAJECTORY = [
     { k: "trajectory.noise_period_s", type: "pair", label: "Noise periods", unit: "s", min: 0.5, max: 300, step: 0.5,
       sub: ["min", "max"], help: "Oscillation periods: longer = smoother motion." },
   ] },
+  { title: "Keypoints", fields: [
+    { k: "trajectory.keypoints", type: "keypoints", label: "Keypoints" },
+    { k: "trajectory.keypoint_radius_m", label: "Fade radius", unit: "m", min: 50, max: 3000, step: 10,
+      help: "How far before and after each keypoint the path is bent to pass through it." },
+  ] },
   { title: "Video", fields: [
     { k: "trajectory.fps", type: "select", label: "Frame rate", unit: "fps", options: [24, 25, 30, 50, 60],
       help: "Frames per second of the planned trajectory." },
@@ -232,6 +237,40 @@ export function buildField(f) {
     row = el("div", { class: "prm" }, lbl, el("div", { style: "text-align:right" }, c));
     c.addEventListener("change", () => setConfig(f.k, c.checked));
     update = () => { c.checked = !!getPath(state.config, f.k); };
+  } else if (type === "keypoints") {
+    // editable list of pass-through points (also dragged on the charts)
+    const list = el("div", { class: "kp-list" });
+    const add = el("button", { class: "btn small" }, "+ Add keypoint");
+    row = el("div", { class: "kp-field" },
+      el("p", { class: "muted small" }, "Points the path goes through exactly. Drag the pink diamonds on the profile (height) and the top view (lateral); double-click the profile to add one."),
+      list, add);
+    const cur = () => (getPath(state.config, f.k) || []).map(p => ({ ...p }));
+    add.onclick = () => {
+      const l = cur(), t = state.config.trajectory;
+      let n = l.length + 1; while (l.some(p => p.name === `KP${n}`)) n++;
+      l.push({ name: `KP${n}`, dist_m: Math.round(t.start_dist_m / 2 / 10) * 10, vertical_m: 0, lateral_m: 0 });
+      setConfig(f.k, l);
+    };
+    update = () => {
+      if (list.contains(document.activeElement)) return;
+      const l = cur(); list.innerHTML = "";
+      if (!l.length) { list.append(el("div", { class: "muted small" }, "No keypoints.")); return; }
+      list.append(el("div", { class: "kp-row kp-head" }, el("span", {}, "name"), el("span", {}, "dist m"), el("span", {}, "vert m"), el("span", {}, "lat m"), el("span")));
+      l.forEach((p, i) => {
+        const inp = (key, type, step) => {
+          const e = el("input", { type, step, value: p[key] ?? "", spellcheck: "false" });
+          e.addEventListener("change", () => {
+            const v = type === "number" ? +e.value : e.value.trim();
+            if (type === "number" && !Number.isFinite(v)) return;
+            const ll = cur(); ll[i][key] = v; setConfig(f.k, ll);
+          });
+          return e;
+        };
+        const del = el("button", { class: "icon-btn kp-del", title: "Remove" }, "×");
+        del.onclick = () => setConfig(f.k, cur().filter((_, j) => j !== i));
+        list.append(el("div", { class: "kp-row" }, inp("name", "text"), inp("dist_m", "number", 10), inp("vertical_m", "number", 0.5), inp("lateral_m", "number", 0.5), del));
+      });
+    };
   } else if (type === "text") {
     const t = el("input", { type: "text", spellcheck: "false" });
     row = el("div", { class: "prm text" }, lbl, t);

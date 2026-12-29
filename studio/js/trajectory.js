@@ -14,6 +14,29 @@ export function keysFromConfig(cfg) {
            tg, hf: t.flare_height_m, h0: t.eye_height_m + (t.aim_point_m - x0) * tg };
 }
 
+const smooth = (v) => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
+const taperAt = (k, xv) => smooth((k.xtd - xv) / ((k.xtd - k.x0) || 1));      // noise fade towards touchdown
+const hNom = (k, xv) => k.eye + (k.aim - xv) * k.tg;                           // glide path height (before the flare)
+const coneX = (k) => k.x0 + 0.12 * (k.xf - k.x0);                             // where the cone handles sit
+const keypoints = () => (state.config && state.config.trajectory.keypoints) || [];
+const KP_COLOR = "#f472b6";
+
+function diamond(ctx, px, py, color, hot, label) {
+  const r = hot ? 8 : 6;
+  ctx.beginPath(); ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py); ctx.closePath();
+  ctx.fillStyle = hot ? color : "#0b1320"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = color; ctx.stroke();
+  if (label) { ctx.font = FONT; ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "bottom"; ctx.fillText(label, px, py - r - 3); }
+}
+
+function coneEdges(ctx, xs, up, lo, label, lx, ly) {
+  polyline(ctx, xs, up, "rgba(56,189,248,.75)", 1.3);
+  polyline(ctx, xs, lo, "rgba(56,189,248,.75)", 1.3);
+  if (label) {
+    ctx.font = "600 11px Inter, system-ui"; ctx.fillStyle = "#7dd3fc"; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+    ctx.fillText(label, lx, ly);
+  }
+}
+
 let frozen = null;          // domains frozen while dragging
 let drag = null, hot = null;
 let surfaces = {};
@@ -52,6 +75,9 @@ function drawProfile(ctx, w, h) {
   ex.forEach((px, i) => (i ? ctx.lineTo(px, up[i]) : ctx.moveTo(px, up[i])));
   for (let i = ex.length - 1; i >= 0; i--) ctx.lineTo(ex[i], lo[i]);
   ctx.closePath(); ctx.fill();
+  const vd = cfg.trajectory.vertical_dev_m;
+  coneEdges(ctx, ex, up, lo, vd > 0 ? `cone ±${vd.toFixed(vd < 10 ? 1 : 0)} m` : "",
+            x(coneX(k)) + 10, y(hNom(k, coneX(k)) + vd * taperAt(k, coneX(k))) - 6);
   dashed(ctx, x(k.xf), y(k.hf + k.eye), x(k.aim), y(k.eye), C.nominal, [2, 4]);   // glide path to the aim point
   polyline(ctx, ex, P.h.map(y), C.nominal, 1.2, [6, 5]);
 
@@ -81,7 +107,11 @@ function drawProfile(ctx, w, h) {
   }
 
   // handles
-  for (const hd of profileHandles(k)) handle(ctx, x(hd.x), y(hd.y), hd.color, hot === hd.id || drag?.id === hd.id, hd.label);
+  for (const hd of profileHandles(k)) {
+    const on = hot === hd.id || drag?.id === hd.id;
+    if (hd.shape === "diamond") diamond(ctx, x(hd.x), y(hd.y), hd.color, on, hd.label);
+    else handle(ctx, x(hd.x), y(hd.y), hd.color, on, hd.label);
+  }
 }
 
 function profileHandles(k) {
@@ -91,6 +121,10 @@ function profileHandles(k) {
     { id: "aim", x: k.aim, y: k.eye, color: C.textHi, label: "Aim" },
     { id: "touchdown", x: k.xtd, y: k.eye, color: C.rollout, label: "TD" },
     { id: "end", x: k.xend, y: k.eye, color: C.rollout, label: "End" },
+    { id: "vcone", x: coneX(k), y: hNom(k, coneX(k)) + state.config.trajectory.vertical_dev_m * taperAt(k, coneX(k)),
+      color: "#7dd3fc", label: "" },
+    ...keypoints().map((p, i) => ({ id: `kp:${i}`, x: -p.dist_m, y: hNom(k, -p.dist_m) + (+p.vertical_m || 0),
+                                    color: KP_COLOR, label: p.name || `KP${i + 1}`, shape: "diamond" })),
   ];
 }
 
@@ -100,8 +134,29 @@ const HANDLE_INFO = {
   aim: (c) => `aim point ${c.trajectory.aim_point_m.toFixed(0)} m`,
   touchdown: (c) => `float ${c.trajectory.flare_float_m.toFixed(0)} m`,
   end: (c) => `rollout ${c.trajectory.rollout_m.toFixed(0)} m`,
-  lateral: (c) => `lateral deviation ±${c.trajectory.lateral_dev_m.toFixed(1)} m`,
+  lateral: (c) => `lateral deviation (cone) ±${c.trajectory.lateral_dev_m.toFixed(1)} m`,
+  vcone: (c) => `vertical deviation (cone) ±${c.trajectory.vertical_dev_m.toFixed(1)} m`,
 };
+function handleInfo(id) {
+  const m = /^kpl?:(\d+)$/.exec(id);
+  if (m) {
+    const p = keypoints()[+m[1]]; if (!p) return "";
+    return `${p.name} · ${(+p.dist_m).toFixed(0)} m before thr · vertical ${(+p.vertical_m).toFixed(1)} m · lateral ${(+p.lateral_m).toFixed(1)} m` +
+           " (double-click adds, Delete removes)";
+  }
+  return HANDLE_INFO[id] ? HANDLE_INFO[id](state.config) : "";
+}
+
+function setKeypoint(i, patch, commit = false) {
+  const list = keypoints().map(p => ({ ...p }));
+  if (!list[i]) return;
+  Object.assign(list[i], patch);
+  setConfig("trajectory.keypoints", list, { commit });
+}
+
+function kpDist(k, xv) {      // keep keypoints between the start and the flare, rounded to 10 m
+  return clamp(Math.round(-xv / 10) * 10, Math.ceil((-k.xf + 1) / 10) * 10, Math.floor((-k.x0 - 1) / 10) * 10);
+}
 
 function dragProfile(id, xv, yv) {
   const t = state.config.trajectory, k = keysFromConfig(state.config), r5 = (v) => Math.round(v / 5) * 5;
@@ -113,6 +168,13 @@ function dragProfile(id, xv, yv) {
   else if (id === "aim") setConfig("trajectory.aim_point_m", clamp(r5(xv), 0, 5000), { commit: false });
   else if (id === "touchdown") setConfig("trajectory.flare_float_m", clamp(r5(xv - t.aim_point_m), 0, 5000), { commit: false });
   else if (id === "end") setConfig("trajectory.rollout_m", clamp(Math.round((xv - k.xtd) / 10) * 10, 0, 10000), { commit: false });
+  else if (id === "vcone") {
+    const tp = Math.max(0.05, taperAt(k, coneX(k)));
+    setConfig("trajectory.vertical_dev_m", +clamp(Math.abs(yv - hNom(k, coneX(k))) / tp, 0, 500).toFixed(1), { commit: false });
+  } else if (id.startsWith("kp:")) {
+    const d = kpDist(k, xv);
+    setKeypoint(+id.slice(3), { dist_m: d, vertical_m: +(yv - hNom(k, -d)).toFixed(1) });
+  }
 }
 
 // ---------------------------------------------------------------- top view
@@ -148,6 +210,9 @@ function drawPlan(ctx, w, h) {
   pxs.forEach((px, i) => (i ? ctx.lineTo(px, y(-P.l_env[i])) : ctx.moveTo(px, y(-P.l_env[i]))));
   for (let i = pxs.length - 1; i >= 0; i--) ctx.lineTo(pxs[i], y(P.l_env[i]));
   ctx.closePath(); ctx.fill();
+  const ld = cfg.trajectory.lateral_dev_m;
+  coneEdges(ctx, pxs, P.l_env.map(v => y(-v)), P.l_env.map(v => y(v)), ld > 0 ? `cone ±${ld.toFixed(ld < 10 ? 1 : 0)} m` : "",
+            x(coneX(k)) + 10, y(-ld * taperAt(k, coneX(k))) - 6);
 
   phaseLine(ctx, S.map(s => [x(s.x), y(s.y)]), S.map(s => s.phase), 2);
   const c = S[state.cursor];
@@ -160,8 +225,10 @@ function drawPlan(ctx, w, h) {
     ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-6, -5); ctx.lineTo(-3, 0); ctx.lineTo(-6, 5); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.restore();
   }
-  const l0 = cfg.trajectory.lateral_dev_m;
-  handle(ctx, x(k.x0), y(-l0), C.approach, hot === "lateral" || drag?.id === "lateral", "");
+  const xc = coneX(k);
+  handle(ctx, x(xc), y(-cfg.trajectory.lateral_dev_m * taperAt(k, xc)), "#7dd3fc", hot === "lateral" || drag?.id === "lateral", "");
+  keypoints().forEach((p, i) => diamond(ctx, x(-p.dist_m), y(+p.lateral_m || 0), KP_COLOR,
+                                        hot === `kpl:${i}` || drag?.id === `kpl:${i}`, p.name || `KP${i + 1}`));
 }
 
 // ---------------------------------------------------------------- attitude strips
@@ -350,7 +417,10 @@ function bindChart(surface, kind) {
     if (!state.config || !surface.x) return [];
     const k = keysFromConfig(state.config);
     if (kind === "profile") return profileHandles(k).map(hd => ({ id: hd.id, px: surface.x(hd.x), py: surface.y(hd.y) }));
-    if (kind === "plan") return [{ id: "lateral", px: surface.x(k.x0), py: surface.y(-state.config.trajectory.lateral_dev_m) }];
+    if (kind === "plan") return [
+      { id: "lateral", px: surface.x(coneX(k)), py: surface.y(-state.config.trajectory.lateral_dev_m * taperAt(k, coneX(k))) },
+      ...keypoints().map((p, i) => ({ id: `kpl:${i}`, px: surface.x(-p.dist_m), py: surface.y(+p.lateral_m || 0) })),
+    ];
     return [];
   };
   const hit = (px, py) => {
@@ -372,21 +442,36 @@ function bindChart(surface, kind) {
     if (drag && drag.id === "cursor") { setCursor(nearestSample(surface.x.inv(px))); return; }
     if (drag) {
       if (drag.kind === "profile") dragProfile(drag.id, surface.x.inv(px), surface.y.inv(py));
-      else if (drag.id === "lateral") setConfig("trajectory.lateral_dev_m", +clamp(Math.abs(surface.y.inv(py)), 0, 1000).toFixed(1), { commit: false });
-      tooltip(HANDLE_INFO[drag.id](state.config), e.clientX, e.clientY);
+      else if (drag.id === "lateral") {
+        const k = keysFromConfig(state.config), tp = Math.max(0.05, taperAt(k, coneX(k)));
+        setConfig("trajectory.lateral_dev_m", +clamp(Math.abs(surface.y.inv(py)) / tp, 0, 1000).toFixed(1), { commit: false });
+      } else if (drag.id.startsWith("kpl:")) {
+        const k = keysFromConfig(state.config);
+        setKeypoint(+drag.id.slice(4), { dist_m: kpDist(k, surface.x.inv(px)), lateral_m: +surface.y.inv(py).toFixed(1) });
+      }
+      tooltip(handleInfo(drag.id), e.clientX, e.clientY);
       redrawAll();
       return;
     }
     const id = hit(px, py);
     if (id !== hot) { hot = id; redrawAll(); }
     cv.style.cursor = id ? "grab" : "crosshair";
-    tooltip(id ? HANDLE_INFO[id](state.config) : "", e.clientX, e.clientY);
+    tooltip(id ? handleInfo(id) : "", e.clientX, e.clientY);
   });
   const end = () => {
     if (drag && drag.id !== "cursor") { frozen = null; setConfig("trajectory.seed", state.config.trajectory.seed); redrawAll(); }
     drag = null; tooltip("");
   };
   cv.addEventListener("pointerup", end);
+  if (kind === "profile") cv.addEventListener("dblclick", (e) => {
+    if (!surface.x || !state.config) return;
+    const [px, py] = local(e), k = keysFromConfig(state.config), xv = surface.x.inv(px);
+    if (xv >= k.xf || xv <= k.x0) { tooltip("Keypoints go between the start and the flare", e.clientX, e.clientY); return; }
+    const list = keypoints().map(p => ({ ...p })), d = kpDist(k, xv);
+    let n = list.length + 1; while (list.some(p => p.name === `KP${n}`)) n++;
+    list.push({ name: `KP${n}`, dist_m: d, vertical_m: +(surface.y.inv(py) - hNom(k, -d)).toFixed(1), lateral_m: 0 });
+    setConfig("trajectory.keypoints", list);
+  });
   cv.addEventListener("pointercancel", end);
   cv.addEventListener("pointerleave", () => { if (!drag) { hot = null; tooltip(""); redrawAll(); } });
 }
@@ -434,6 +519,11 @@ export function initTrajectory() {
   on("config", () => Object.values(surfaces).forEach(s => s.invalidate()));
   document.addEventListener("keydown", (e) => {
     if (!isTrajVisible() || e.target.closest("input, select, textarea")) return;
+    const m = hot && /^kpl?:(\d+)$/.exec(hot);
+    if (m && (e.key === "Delete" || e.key === "Backspace")) {
+      e.preventDefault();
+      setConfig("trajectory.keypoints", keypoints().filter((_, i) => i !== +m[1])); hot = null; tooltip(""); return;
+    }
     if (e.code === "Space") { e.preventDefault(); togglePlay(); }
     else if (e.key === "ArrowRight") setCursor(state.cursor + (e.shiftKey ? 10 : 1));
     else if (e.key === "ArrowLeft") setCursor(state.cursor - (e.shiftKey ? 10 : 1));

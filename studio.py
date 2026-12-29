@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import approach_gen
+import runway_db
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "studio"
@@ -120,6 +121,45 @@ class Job:
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+
+
+def start_runway_db_job():
+    """Download OurAirports and rebuild the local runway database (python runway_db.py update)."""
+    with JOBS_LOCK:
+        for j in JOBS.values():
+            if j.mode == "runway_db" and j.status == "running":
+                raise ApiError(409, "The runway database is already being updated.")
+    cmd = [sys.executable, "-u", str(HERE / "runway_db.py"), "update"]
+    job = Job("", "runway_db", cmd, "python runway_db.py update")
+    with JOBS_LOCK:
+        JOBS[job.id] = job
+    job.lines.append(f"$ {job.display}")
+    job.start()
+    return job.info()
+
+
+def _flag(v):
+    return None if v in (None, "", "any") else v in ("1", "true", "yes")
+
+
+def runway_detail(end_id, use_osm=False, use_displaced=True):
+    row = runway_db.get(end_id)
+    if row is None:
+        raise ApiError(404, "Runway not found")
+    out = {"row": row, "credit": runway_db.CREDIT, "osm": None}
+    if use_osm:
+        osm = runway_db.osm_check(row, download=True)
+        out["osm"] = osm
+        if osm.get("ok"):
+            # OSM usually draws the runway from the (displaced) threshold already
+            starts_at_thr = abs(osm["along_offset_m"] - (row.get("displaced_m") or 0)) < 150
+            out["corners"] = runway_db.corners(row, use_displaced=use_displaced and not starts_at_thr,
+                                               width=osm["width_m"], centerline=osm["centerline"])
+            out["source"] = "OpenStreetMap centreline"
+            return out
+    out["corners"] = runway_db.corners(row, use_displaced=use_displaced)
+    out["source"] = "OurAirports"
+    return out
 
 
 def start_job(body):
@@ -448,6 +488,29 @@ class Handler(BaseHTTPRequestHandler):
     # ---- API ----
     def _api(self, method, parts, query):
         head = parts[0]
+        if head == "runways":
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "status" and method == "GET":
+                return self._json(runway_db.status())
+            if sub == "update" and method == "POST":
+                return self._json(start_runway_db_job())
+            if sub == "countries" and method == "GET":
+                return self._json(runway_db.countries())
+            if sub == "regions" and method == "GET":
+                return self._json(runway_db.regions(query.get("country", "")))
+            if sub == "search" and method == "GET":
+                lst = lambda k: [x for x in query.get(k, "").split(",") if x]
+                return self._json(runway_db.search(
+                    q=query.get("q", ""), country=query.get("country", ""), region=query.get("region", ""),
+                    types=lst("type"), surfaces=lst("surface"), lighted=_flag(query.get("lighted")),
+                    scheduled=_flag(query.get("scheduled")), has_coords=_flag(query.get("has_coords")),
+                    min_len=query.get("min_len") or None, max_len=query.get("max_len") or None,
+                    min_width=query.get("min_width") or None, include_closed=query.get("closed") == "1",
+                    sort=query.get("sort", ""), limit=min(200, int(query.get("limit", 50))),
+                    offset=int(query.get("offset", 0))))
+            if sub.isdigit() and method == "GET":
+                return self._json(runway_detail(int(sub), use_osm=len(parts) > 2 and parts[2] == "osm",
+                                                use_displaced=query.get("displaced", "1") == "1"))
         if head == "gpu" and method == "GET":
             return self._json({"gpus": detect_gpus()})
         if head == "defaults" and method == "GET":

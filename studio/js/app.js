@@ -4,6 +4,7 @@ import { $, el, api, state, on, emit, loadConfig, setConfig, saveNow, refreshSta
 import { TRAJECTORY, CAMERA, SCENE, RUNWAY_MANUAL, buildGroups, buildField, refreshForms, boundRows } from "./forms.js";
 import { initTrajectory, resizeTrajectory, setCursor } from "./trajectory.js";
 import { initCesium, setMode as setCesiumMode } from "./cesium.js";
+import { initRunwayFinder, openRunwayFinder, refineCornerHeights } from "./runwaydb.js";
 import { Surface, scale, C, PHASE_COLOR, FONT, phaseLine, fillPoly, dashed } from "./charts.js";
 
 const STEPS = {
@@ -177,10 +178,13 @@ function buildRunwayParams() {
     } catch (e) { toast("Could not read the corners: " + e.message, "err"); }
   };
   g1.append(el("div", { class: "row gap-s mt-s" },
+    el("button", { class: "btn small primary", onclick: () => openRunwayFinder() }, "Find runway…"),
     el("button", { class: "btn small", onclick: () => { $("runwayTabs").querySelector('[data-tab="map"]').click(); } }, "Mark on 3D map"),
     el("button", { class: "btn small", onclick: () => { ta.classList.toggle("hidden"); applyBtn.classList.toggle("hidden"); } }, "Paste JSON"),
     el("button", { class: "btn small ghost danger-text", onclick: () => setConfig("runway.corners_llh", null) }, "Clear")));
   g1.append(ta, applyBtn);
+  g1.append(el("button", { class: "btn small ghost mt-s", title: "Replace the corner heights with heights sampled from the loaded 3D map",
+                           onclick: () => refineCornerHeights() }, "Refine heights from the 3D map"));
   g1.append(el("p", { class: "muted small mt-s" }, "Order, looking in the landing direction: 1 threshold-left, 2 threshold-right, 3 far-right, 4 far-left. Mark them with the same 3D source you will render with."));
   box.append(g1);
 
@@ -338,9 +342,15 @@ function setJobUI(info) {
 }
 
 function startJob(mode, options = {}) {
+  return followJob(() => api("jobs", { method: "POST", body: { run: state.run, mode, options, config: state.config } }), mode);
+}
+
+// starts a job with `post()` and shows its live log in the console; resolves with the final job info
+export function followJob(post, label) {
+  const mode = label;
   return new Promise(async (resolve) => {
     let info;
-    try { info = await api("jobs", { method: "POST", body: { run: state.run, mode, options, config: state.config } }); }
+    try { info = await post(); }
     catch (e) { toast(e.message, "err", 6000); return resolve(null); }
     currentJob = info; $("jobLog").innerHTML = ""; $("jobBar").style.width = "0"; $("jobProg").textContent = "";
     $("console").classList.remove("collapsed"); setJobUI(info);
@@ -370,7 +380,7 @@ function startJob(mode, options = {}) {
 let planLoadedFor = null, labelRows = [], labelCols = [];
 const LCOLS = [["frame", "frame", 0], ["t_s", "t s", 2], ["phase", "phase"], ["dist_to_thr_m", "dist m", 0], ["height_above_rwy_m", "height m", 1],
   ["lateral_dev_m", "lateral m", 1], ["glide_dev_m", "gs dev m", 1], ["pitch_deg", "pitch°", 2], ["roll_deg", "roll°", 2],
-  ["hdg_true_deg", "hdg°", 1], ["all_corners_visible", "full"]];
+  ["hdg_true_deg", "hdg°", 1], ["all_corners_visible", "full"], ["keypoint", "keypoint"]];
 
 async function runPlan() {
   await saveNow();
@@ -412,7 +422,7 @@ function renderTable(reset) {
   if (reset) { box.innerHTML = ""; box.scrollTop = 0; }
   if (!labelRows.length) { box.innerHTML = '<div class="empty">No labels yet.</div>'; return; }
   const RH = 26, idx = LCOLS.map(([c]) => labelCols.indexOf(c));
-  box.style.setProperty("--cols", "60px 64px 80px repeat(8, 1fr)");
+  box.style.setProperty("--cols", "60px 64px 80px repeat(8, 1fr) 1.2fr");
   let inner = box.querySelector(".vinner");
   if (!inner) {
     const head = el("div", { class: "vrow vhead", style: "position:sticky" }, ...LCOLS.map(([, n]) => el("span", {}, n)));
@@ -499,6 +509,7 @@ async function boot() {
   buildRunwayParams();
   initTrajectory();
   initCesium();
+  initRunwayFinder({ followJob });
   rwySurface = new Surface($("rwyCanvas"), drawRunwaySchematic);
 
   // nav
