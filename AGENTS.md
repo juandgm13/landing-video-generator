@@ -48,8 +48,12 @@ render in the page → `approach_gen.py overlay` → `approach_gen.py video`.
 - Keypoints (`trajectory.keypoints`) bend only the lateral/vertical deviations (`_pass_through`, Gaussian RBF
   that fades before touchdown); without keypoints the trajectory must stay identical. The `keypoint` label
   column is the last one of `LABEL_FIELDS`.
-- OurAirports heights are MSL; corners used for rendering need ellipsoid heights from the 3D source
-  (`sampleHeights` in `studio/js/cesium.js`). Keep the "OurAirports (public domain)" credit in the window.
+- OurAirports heights are MSL; corners used for rendering need WGS84 ellipsoid heights. `runway_db.corners()`
+  adds the EGM96 geoid (`geoid_undulation`, grid in `cache/geoid/`), and the studio refines them with
+  `sampleHeights` in `studio/js/cesium.js` (which hides the studio's own markers/lights while sampling, so only
+  the 3D ground is hit; corner markers are primitives, not entities, for that reason). `checkRunwayHeights`
+  warns in the Runway map and the Render step when the corners are > 1.5 m off the 3D ground.
+  Keep the "OurAirports (public domain)" credit in the window.
 - Time of day and lights are computed in Python and exported in `cesium_poses.json` (`scene`, `lights`) and
   `meta.json` (`scene`): `sun_position` (NOAA), `scene_palette` (exposure, tint and sky colors by sun
   elevation), `runway_lights` (runway coordinates). The browser only applies them (`studio/js/cesium.js`:

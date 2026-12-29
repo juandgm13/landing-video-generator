@@ -46,9 +46,12 @@ include closed. Each runway gives one row per landing direction (e.g. LEMD 32L a
 - *Check OpenStreetMap* finds the same runway in OSM: its centreline (then used for the corners), width,
   offset from OurAirports, and whether its runway lights, approach lights and PAPI are mapped (then
   *Airport lights = OpenStreetMap* shows the real ones).
-- OurAirports elevations are metres above mean sea level, while Cesium uses ellipsoid heights (in Spain about
-  50 m higher). If the 3D map is loaded, *Use this runway* samples the corner heights from it automatically;
-  otherwise use *Refine heights from the 3D map* later.
+- OurAirports elevations are metres above mean sea level, while Cesium and Google 3D Tiles use WGS84 ellipsoid
+  heights (in Madrid about 52 m higher). The corners are converted with the EGM96 geoid (NGA, public domain,
+  downloaded once to `cache/geoid/`); if the 3D map is loaded, *Use this runway* then samples the exact heights
+  of the 3D ground, and *Refine heights from the 3D map* does the same later.
+- The Runway map and the Render step check the runway corners against the 3D ground automatically. If they are
+  off by more than 1.5 m a warning shows how far and offers **Fix heights** (and **Regenerate plan**).
 
 ## Files (all in the same folder)
 - `approach_gen.py`: generates the trajectory, labels and camera poses; also draws the overlay and builds the video.
@@ -180,6 +183,9 @@ and run `python approach_gen.py --help` for details.
 - **"Error loading the source"**: the token is wrong or the asset is not available in your account.
   Try *World Terrain + Bing imagery*.
 - **Shifted labels**: the browser zoom is not at 100% or there is a buffer warning in the log.
+- **Runway below (or above) the real one, trajectory into the ground at touchdown**: the corner heights are
+  not on the 3D ground, typically MSL elevations instead of ellipsoid heights. Use **Fix heights** in the
+  Render step (or *Refine heights from the 3D map* in the Runway step) and regenerate the plan.
 - **Blurry frames or holes**: tile loading did not finish (the log counts *timeouts*).
   Reduce network usage from other apps or re-render those frames.
 - **Stuck on "Loading tiles… N pending"**: the view requests more tiles than can load in time.

@@ -146,7 +146,9 @@ def runway_detail(end_id, use_osm=False, use_displaced=True):
     row = runway_db.get(end_id)
     if row is None:
         raise ApiError(404, "Runway not found")
-    out = {"row": row, "credit": runway_db.CREDIT, "osm": None}
+    n = runway_db.geoid_undulation(row["thr_lat"] or row["airport_lat"], row["thr_lon"] or row["airport_lon"])
+    out = {"row": row, "credit": runway_db.CREDIT, "osm": None, "geoid_m": n,
+           "height_ref": "ellipsoid (EGM96)" if n is not None else "MSL (geoid unavailable)"}
     if use_osm:
         osm = runway_db.osm_check(row, download=True)
         out["osm"] = osm

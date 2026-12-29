@@ -29,6 +29,8 @@ BASE_URL = "https://davidmegginson.github.io/ourairports-data/"
 FILES = ("airports.csv", "runways.csv", "countries.csv", "regions.csv")
 USER_AGENT = "landing-video-generator/1.0 (synthetic runway approach videos)"
 CREDIT = "Runway data: OurAirports (public domain)"
+GEOID_URL = "https://cdn.proj.org/us_nga_egm96_15.tif"     # NGA EGM96, 15' grid (public domain)
+GEOID_PATH = CACHE / "geoid" / "egm96_15.tif"
 FT = 0.3048
 EARTH_R = 6371000.0
 
@@ -176,7 +178,55 @@ def build(log=print):
 
 def update(log=print):
     download(log)
+    load_geoid(download=True, log=log)
     return build(log)
+
+
+# =============================================================================
+# Geoid (OurAirports elevations are MSL; CesiumJS and Google 3D Tiles use WGS84 ellipsoid heights)
+# =============================================================================
+_GEOID = None
+
+
+def load_geoid(download=True, log=print):
+    """EGM96 geoid undulation grid (721 x 1440, 0.25 deg, rows from 90N, columns from 180W) or None."""
+    global _GEOID
+    if _GEOID is not None:
+        return _GEOID
+    if not GEOID_PATH.exists() and download:
+        try:
+            log("Downloading the EGM96 geoid grid (2.7 MB)...")
+            req = urllib.request.Request(GEOID_URL, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            GEOID_PATH.parent.mkdir(parents=True, exist_ok=True)
+            GEOID_PATH.write_bytes(data)
+        except Exception as e:     # noqa: BLE001
+            log(f"[warning] Could not download the geoid grid: {e}")
+    if GEOID_PATH.exists():
+        import cv2
+        try:                                   # the GeoTIFF tags are unknown to OpenCV: hide its warnings
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+        except AttributeError:
+            pass
+        g = cv2.imread(str(GEOID_PATH), cv2.IMREAD_UNCHANGED)
+        if g is not None and g.shape[:2] == (721, 1440):
+            _GEOID = g.astype("float64")
+    return _GEOID
+
+
+def geoid_undulation(lat, lon, download=True):
+    """Height of the EGM96 geoid above the WGS84 ellipsoid (m), bilinear; None if the grid is not available.
+    Ellipsoid height = MSL height + undulation."""
+    g = load_geoid(download=download)
+    if g is None:
+        return None
+    r = (90.0 - lat) / 0.25
+    c = ((lon + 180.0) % 360.0) / 0.25
+    r0, c0 = min(int(math.floor(r)), 719), int(math.floor(c)) % 1440
+    fr, fc = r - r0, c - math.floor(c)
+    c1 = (c0 + 1) % 1440
+    return float((1 - fr) * ((1 - fc) * g[r0, c0] + fc * g[r0, c1]) + fr * ((1 - fc) * g[r0 + 1, c0] + fc * g[r0 + 1, c1]))
 
 
 # =============================================================================
@@ -280,10 +330,11 @@ def get(end_id):
     return r
 
 
-def corners(row, use_displaced=True, width=None, centerline=None):
+def corners(row, use_displaced=True, width=None, centerline=None, ellipsoid=True):
     """4 corners [[lat, lon, h_m], ...] (threshold-left, threshold-right, far-right, far-left) of a
     runway end. centerline = (thr_lat, thr_lon, far_lat, far_lon) overrides the end points (OSM).
-    Heights are the OurAirports elevations (MSL) until the studio samples the 3D source."""
+    With ellipsoid=True the OurAirports MSL elevations are converted to WGS84 ellipsoid heights with the
+    EGM96 geoid (what CesiumJS / Google 3D Tiles use); the studio can then refine them on the 3D mesh."""
     if centerline:
         tlat, tlon, flat, flon = centerline
     else:
@@ -300,6 +351,10 @@ def corners(row, use_displaced=True, width=None, centerline=None):
     d0 = (row.get("displaced_m") or 0.0) if use_displaced else 0.0
     he = row.get("thr_elev_m") or 0.0
     hf = row.get("far_elev_m") if row.get("far_elev_m") is not None else he
+    if ellipsoid:
+        n = geoid_undulation(tlat, tlon)
+        if n is not None:
+            he, hf = he + n, hf + n
     he_d = he + (hf - he) * (d0 / L if L else 0)
 
     def pt(along, side, h):

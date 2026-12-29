@@ -156,7 +156,7 @@ let rwySurface, cornerInputs = [];
 function buildRunwayParams() {
   const box = $("runwayParams"); box.innerHTML = "";
   const g1 = el("div", { class: "group" }, el("h4", {}, "Runway corners"));
-  g1.append(el("div", { id: "cornerState" }));
+  g1.append(el("div", { id: "cornerState" }), el("div", { id: "rwyHeightCheck" }));
   g1.append(el("div", { class: "corner-head" }, el("span"), el("span", {}, "lat"), el("span", {}, "lon"), el("span", {}, "height m")));
   cornerInputs = [];
   ["threshold-left", "threshold-right", "far-right", "far-left"].forEach((n, i) => {
@@ -592,6 +592,7 @@ async function boot() {
     if (state.step === "output") loadOutputView();
   });
   on("run", () => { updateCmdChips(); updateNav(); });
+  on("request-plan", () => { showStep("plan"); runPlan(); });
   on("job-end", (fin) => { if (fin.mode === "plan") planLoadedFor = null; outLoadedFor = null; });
 
   await loadConfigList();

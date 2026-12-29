@@ -51,7 +51,8 @@ CONFIG = {
         "name": "LEMD_32L",
         "thr_lat": 40.463000,       # threshold center, degrees
         "thr_lon": -3.554000,
-        "thr_alt_m": 609.0,         # threshold elevation, m MSL
+        "thr_alt_m": 609.0,         # threshold height: m MSL for MSFS; CesiumJS needs WGS84 ellipsoid heights
+                                    # (MSL + geoid, ~+52 m in Madrid), so prefer corners from the 3D map / runway DB
         "heading_true_deg": 321.0,  # runway true heading
         "length_m": 4100.0,
         "width_m": 60.0,

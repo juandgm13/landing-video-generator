@@ -136,6 +136,8 @@ function renderDetail() {
     ["Surface", `${r.surface || "–"} (${r.surface_cat})`], ["Lights", r.lighted ? "yes" : "no"],
     ["Displaced thr.", r.displaced_m ? `${fmt(r.displaced_m)} m` : "–"], ["True heading", r.heading_true == null ? "–" : `${fmt(r.heading_true, 2)}°`],
     ["Threshold elev.", r.thr_elev_m == null ? "–" : `${fmt(r.thr_elev_m, 1)} m MSL`],
+    ["Corner heights", detail ? (detail.geoid_m != null
+      ? `ellipsoid = MSL + ${fmt(detail.geoid_m, 1)} m geoid` : "MSL (geoid not available: refine on the 3D map)") : "–"],
     ["Threshold", r.thr_lat == null ? "no coordinates" : `${fmt(r.thr_lat, 6)}, ${fmt(r.thr_lon, 6)}`],
   ];
   box.append(el("div", { class: "kv" }, ...kv.flatMap(([k, v]) => [el("span", {}, k), el("span", {}, v)])));
@@ -193,7 +195,9 @@ async function useRunway() {
   close();
   toast(`Runway ${r.icao} ${r.end_ident} set from ${detail.source}`, "ok");
   if (cesiumReady()) await refineCornerHeights(true);
-  else toast("Heights are MSL from OurAirports: load the 3D map and press “Refine heights from the 3D map”.", "warn", 9000);
+  else toast(detail.geoid_m != null
+    ? `Heights converted to ellipsoid (MSL + ${detail.geoid_m.toFixed(1)} m geoid). Load the 3D map to refine them on the 3D ground.`
+    : "Heights are MSL from OurAirports: load the 3D map and press “Refine heights from the 3D map”.", detail.geoid_m != null ? "" : "warn", 9000);
 }
 
 // Corner heights → ellipsoid heights of the loaded 3D source (labels and render must use the same ground)

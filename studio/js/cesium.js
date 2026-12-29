@@ -160,7 +160,7 @@ export async function initViewer() {
   ["czGotoBtn", "czPick", "czFlyRwy"].forEach(id => $(id).disabled = false);
   showCorners();
   await applyMode();
-  if (mode === "pick") flyToRunway(true);
+  if (mode === "pick") { flyToRunway(true); checkRunwayHeights(); }
 }
 
 // ---------- layout per mode ----------
@@ -195,10 +195,11 @@ async function applyMode() {
   const ov = $("czOverlay");
   ov.width = viewer.canvas.width; ov.height = viewer.canvas.height;
   ov.style.width = poses.width + "px"; ov.style.height = poses.height + "px";
-  if (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height)
+  if (viewer.canvas.clientWidth && (viewer.canvas.width !== poses.width || viewer.canvas.height !== poses.height))
     rlog(`WARNING: buffer ${viewer.canvas.width}x${viewer.canvas.height} does not match ${poses.width}x${poses.height}; labels will not line up. Set the browser zoom to 100%.`);
   viewer.scene.screenSpaceCameraController.enableInputs = false;
   applyScene(poses.scene || null);
+  checkRunwayHeights();
   $("btnRender").disabled = rendering; $("rSlider").disabled = false;
   showFrame(+$("rSlider").value);
 }
@@ -254,7 +255,7 @@ async function reloadIfReplanned() {
   if (poses && state.status.plan_mtime === posesMtime) return;
   const had = !!poses;
   await loadPoses(true);
-  await applyMode();
+  if (state.step === "render") await applyMode();     // otherwise applied when the Render step is shown
   if (had && poses) rlog(`Plan updated: reloaded poses (${sceneText(poses.scene) || "no scene"}).`);
 }
 on("status", reloadIfReplanned);
@@ -645,21 +646,29 @@ export function flyToRunway(instant) {
   });
 }
 
+// Corner markers are plain primitives (not entities) so they can be hidden synchronously while sampling heights
 function showCorners() {
   if (!viewer) return;
-  cornerEntities.forEach(e => viewer.entities.remove(e)); cornerEntities = [];
+  cornerEntities.forEach(pr => { if (!pr.isDestroyed()) viewer.scene.primitives.remove(pr); }); cornerEntities = [];
   const pts = picking ? picked : (state.config?.runway?.corners_llh || []);
   if (!pts || !pts.length) return;
+  const yellow = Cesium.Color.fromCssColorString("#fbbf24");
   const cart = pts.map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], p[2]));
-  cart.forEach((c, i) => cornerEntities.push(viewer.entities.add({
-    position: c, point: { pixelSize: 10, color: Cesium.Color.fromCssColorString("#fbbf24"), outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Infinity },
-    label: { text: `${i + 1}`, font: "600 14px sans-serif", pixelOffset: new Cesium.Cartesian2(12, -12), fillColor: Cesium.Color.WHITE,
-             outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, disableDepthTestDistance: Infinity },
-  })));
-  if (cart.length >= 2) cornerEntities.push(viewer.entities.add({
-    polyline: { positions: cart.length === 4 ? [...cart, cart[0]] : cart, width: 2, clampToGround: false,
-                material: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.9), depthFailMaterial: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.5) },
-  }));
+  const points = new Cesium.PointPrimitiveCollection(), labels = new Cesium.LabelCollection();
+  cart.forEach((c, i) => {
+    points.add({ position: c, pixelSize: 10, color: yellow, outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Infinity });
+    labels.add({ position: c, text: `${i + 1}`, font: "600 14px sans-serif", pixelOffset: new Cesium.Cartesian2(12, -12),
+                 fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
+                 style: Cesium.LabelStyle.FILL_AND_OUTLINE, disableDepthTestDistance: Infinity });
+  });
+  cornerEntities = [points, labels];
+  if (cart.length >= 2) {
+    const lines = new Cesium.PolylineCollection();
+    lines.add({ positions: cart.length === 4 ? [...cart, cart[0]] : cart, width: 2,
+                material: Cesium.Material.fromType("Color", { color: yellow.withAlpha(0.9) }) });
+    cornerEntities.push(lines);
+  }
+  cornerEntities.forEach(pr => viewer.scene.primitives.add(pr));
 }
 
 function pickHint() {
@@ -715,20 +724,80 @@ export function initCesium() {
   $("btnRenderStop").onclick = () => { stopFlag = true; };
   $("rSlider").addEventListener("input", (e) => { setRangeFill(e.target); showFrame(+e.target.value); });
   $("rOverlay").onchange = () => showFrame(+$("rSlider").value);
-  on("config", () => { if (!picking) showCorners(); });
+  on("config", () => { if (!picking) showCorners(); if (mode === "pick") scheduleHeightCheck(); });
   on("run", () => { poses = null; posesRun = null; if (mode === "pose") setMode("pose"); });
 }
 
 export const cesiumReady = () => !!viewer;
 
+// ---------- runway heights vs the 3D ground ----------
+// Labels and camera use the corner heights; if they are not on the 3D source's ground (e.g. MSL elevations
+// typed by hand) the runway and the trajectory end up above/below the real ones. Checked automatically.
+let heightCheckKey = "", heightTimer = 0;
+function scheduleHeightCheck() { clearTimeout(heightTimer); heightTimer = setTimeout(checkRunwayHeights, 1200); }
+
+async function checkRunwayHeights() {
+  if (!viewer) return;
+  let llh = null, box;
+  if (mode === "pose" && poses) {
+    box = $("rHeightCheck");
+    llh = poses.runway_corners_ecef.map(c => {
+      const k = Cesium.Cartographic.fromCartesian(new Cesium.Cartesian3(...c));
+      return [Cesium.Math.toDegrees(k.latitude), Cesium.Math.toDegrees(k.longitude), k.height];
+    });
+  } else if (mode === "pick") {
+    box = $("rwyHeightCheck");
+    llh = state.config && state.config.runway.corners_llh;
+  }
+  if (!box) return;
+  if (!llh) { box.innerHTML = ""; return; }
+  const key = mode + JSON.stringify(llh) + (tileset ? "t" : "g");
+  if (key === heightCheckKey) return;
+  heightCheckKey = key;
+  box.innerHTML = '<div class="muted small">Checking the runway heights against the 3D ground…</div>';
+  const h = await sampleHeights(llh);
+  if (key !== heightCheckKey) return;
+  if (!h || h.some(v => v == null)) {
+    box.innerHTML = '<div class="notice info">Could not read the 3D ground at the runway corners to check their heights (it is checked again when you come back to this step).</div>';
+    heightCheckKey = "";
+    return;
+  }
+  const d = h.map((v, i) => v - llh[i][2]), mean = d.reduce((a, b) => a + b, 0) / d.length, worst = Math.max(...d.map(Math.abs));
+  box.innerHTML = "";
+  if (worst <= 1.5) {
+    box.append(el("div", { class: "muted small", style: "margin:6px 0" }, `✓ Runway heights match the 3D ground (±${worst.toFixed(1)} m).`));
+    return;
+  }
+  const where = mean > 0 ? "below" : "above";
+  const msg = `The runway is ${Math.abs(mean).toFixed(1)} m ${where} the 3D ground (corners off by up to ${worst.toFixed(1)} m): ` +
+              "labels and camera will not match the real runway" + (mode === "pose" ? " and the trajectory may go into the ground." : ".");
+  rlog("WARNING: " + msg);
+  const fix = el("button", { class: "btn small primary" }, "Fix heights");
+  const notice = el("div", { class: "notice warn" }, msg, el("div", { class: "row gap-s mt-s" }, fix));
+  fix.onclick = () => {
+    setConfig("runway.corners_llh", llh.map((p, i) => [+(+p[0]).toFixed(8), +(+p[1]).toFixed(8), +h[i].toFixed(3)]));
+    toast("Corner heights taken from the 3D ground.", "ok");
+    fix.remove();
+    if (mode === "pose") {
+      notice.querySelector(".row").append(el("button", { class: "btn small primary", onclick: () => emit("request-plan") }, "Regenerate plan"));
+      notice.firstChild.textContent = "Heights fixed in the config. Regenerate the plan so the labels and poses use them.";
+    } else {
+      notice.className = "notice ok"; notice.firstChild.textContent = "Heights fixed from the 3D ground. Generate the plan again before rendering.";
+    }
+  };
+  box.append(notice);
+}
+
 // Ellipsoid heights of [[lat, lon, h], ...] from the loaded 3D source (null if not possible)
 export async function sampleHeights(llhs) {
   if (!viewer) return null;
   const cartos = llhs.map(p => Cesium.Cartographic.fromDegrees(p[1], p[0]));
+  // only the 3D ground counts: hide our own markers and lights while sampling (they would be hit first)
+  const hidden = [lightsPrim, envPrim, ...cornerEntities].filter(o => o && o.show);
+  hidden.forEach(o => { o.show = false; });
   try {
     if (tileset) {
-      // exclude our own markers and lights: only the 3D ground counts
-      const res = await viewer.scene.sampleHeightMostDetailed(cartos, [lightsPrim, envPrim, ...cornerEntities].filter(Boolean));
+      const res = await viewer.scene.sampleHeightMostDetailed(cartos);
       return res.map(c => (c && Number.isFinite(c.height) ? c.height : null));
     }
     if (viewer.scene.globe && viewer.scene.globe.show && viewer.terrainProvider) {
@@ -736,5 +805,6 @@ export async function sampleHeights(llhs) {
       return res.map(c => (Number.isFinite(c.height) ? c.height : null));
     }
   } catch (e) { console.warn("height sampling failed", e); }
+  finally { hidden.forEach(o => { o.show = true; }); }
   return null;
 }
